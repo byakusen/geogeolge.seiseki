@@ -890,7 +890,7 @@
         return res - 1;
     }
 
-    let saveTimeout;
+    let cloudDirty = false;  // 前回のクラウド同期以降に変更があるか
     let localSaveTimeout;
     function saveToLocalStorage() {
         // 連続入力に対するデバウンス（200ms）
@@ -929,7 +929,25 @@
         // 【手動同期方式】自動保存は端末内（localStorage）のみ。
         // クラウドへの保存は「同期」ボタン（manualSync）を押したときだけ行う。
         saveToLocalStorage();
+        cloudDirty = true;        // 前回の同期以降に変更があった印
+        updateSyncBtnUI();
     }
+
+    // 「同期」ボタンの表示を更新（未同期の変更があるときは●を付ける）
+    function updateSyncBtnUI() {
+        const btn = document.getElementById('syncBtn');
+        if (!btn || btn.disabled) return;
+        btn.textContent = cloudDirty ? '☁️ 同期●' : '☁️ 同期';
+    }
+
+    // 同期し忘れたままページを閉じようとしたら確認を出す
+    // （端末内には保存済みなので消えはしないが、クラウドが古いままになるのを防ぐ）
+    window.addEventListener('beforeunload', (e) => {
+        if (cloudDirty && lastUser && !lastUser.isAnonymous && !saveDisabled) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
 
     // クラウドへ書き込む共通処理（画面表示なし）。manualSync と起動時整合の両方から使う。
     async function pushToCloud() {
@@ -940,6 +958,8 @@
             const stateRef = doc(db, 'artifacts', appId, 'users', lastUser.uid);
             await setDoc(stateRef, { cellDataStorage, manualEditFlags, criteriaSettings, startColIdx, term: termSelector.value, grade: gradeSelector.value, subjectSettings, updatedAt: new Date(), lastWriterId: clientId });
             setTimeout(() => { isLocalUpdate = false; }, 500);
+            cloudDirty = false;   // クラウドと画面が一致した
+            updateSyncBtnUI();
             return true;
         } catch (err) {
             isLocalUpdate = false;
@@ -959,7 +979,6 @@
             return;
         }
         const btn = document.getElementById('syncBtn');
-        const original = btn ? btn.textContent : null;
         if (btn) { btn.disabled = true; btn.textContent = "⏳ 同期中…"; }
         try {
             await pushToCloud();
@@ -967,7 +986,8 @@
         } catch (err) {
             alert("クラウド保存に失敗しました。\n通信状況を確かめて、もう一度お試しください。\n\n（詳細：" + (err && err.message ? err.message : err) + "）");
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = original; }
+            if (btn) { btn.disabled = false; }
+            updateSyncBtnUI();
         }
     }
 
@@ -1117,7 +1137,8 @@
                                 startColIdx = prevData.startColIdx;
                                 termSelector.value = prevData.term;
                                 gradeSelector.value = prevData.grade;
-                                autoSave();  // 端末の新しいデータをサーバーに反映
+                                autoSave();
+                                pushToCloud().catch(() => {});  // 端末の新しいデータをサーバーに反映
                             }
                             // サーバーの方が新しい場合（または同時刻）：サーバーデータを採用（別端末で更新されたケース）
                             else if (localSavedAt && serverUpdatedAt && localSavedAt.getTime() <= serverUpdatedAt.getTime()) {
@@ -1169,6 +1190,7 @@
                             termSelector.value = prevData.term;
                             gradeSelector.value = prevData.grade;
                             autoSave();
+                            pushToCloud().catch(() => {});  // 端末のデータをサーバーへ引き継ぐ
                         } else {
                             // サーバーにだけデータがある → 通常の読み込み
                             cellDataStorage = data.cellDataStorage || {};
@@ -1195,6 +1217,7 @@
                             termSelector.value = prevData.term;
                             gradeSelector.value = prevData.grade;
                             autoSave();
+                            pushToCloud().catch(() => {});  // 引き継いだデータをサーバーへ保存
                             // メールログイン時のみメッセージ表示（匿名ユーザーの通常起動では出さない）
                             if (!u.isAnonymous) showStatus("入力データを引き継ぎました");
                         } else {
@@ -2964,23 +2987,33 @@
                 if (inp.value === '') delete cellDataStorage[key]; else cellDataStorage[key] = inp.value;
                 if (krow === 'haiten') {
                     // 配点の得点を、名前が入っている児童セルへ自動反映。
-                    // ただし「空欄」または「直前の配点と同じ値（＝自動で入った値）」のセルだけを更新し、
-                    // 手入力された値は変更しない（保存・同期のタイミングに左右されないようにする）。
+                    // 更新するのは「空欄」「直前の配点と同じ値（＝自動で入った値）」「新しい配点と同じ値」のセルだけ。
+                    // それ以外の手入力値は変更しない。
+                    // あわせて「手入力の旗」の掃除も行う：空欄なのに旗が残っているセルや、
+                    // 直前の配点と同じ値（実質自動）のセルは旗を消して自動追従に戻す。
+                    // （以前は旗が一度立つと空欄に戻しても消えず、配点が反映されないセルが残る不具合があった）
                     const newV = inp.value;
                     for (let n = 1; n <= studentCount; n++) {
                         if (((cellDataStorage[`${n + headerRowsCount}-B`]) || '').trim() === '') continue;
                         const sk = `kiroku_${term}_${n}-${colName}`;
-                        if (manualEditFlags[sk]) continue;
                         const cur = cellDataStorage[sk] || '';
-                        if (cur !== '' && cur !== oldV) continue; // 手入力済みのセルは保護
+                        if (manualEditFlags[sk]) {
+                            if (cur === '' || cur === oldV) delete manualEditFlags[sk]; // 旗の掃除
+                            else continue; // 本当の手入力値は守る
+                        }
+                        if (cur !== '' && cur !== oldV && cur !== newV) continue; // 手入力とみられる値は守る
                         if (newV === '') delete cellDataStorage[sk]; else cellDataStorage[sk] = newV;
                         const sInp = document.querySelector(`#kirokuTableBody .kiroku-cell[data-krow="${n}"][data-col="${colName}"]`);
                         if (sInp) sInp.value = newV;
                     }
                     kirokuUpdateAverages();
                 } else if (krow !== 'title') {
-                    // 児童セルの手入力を記録（配点の自動反映で上書きされないようにする）
-                    manualEditFlags[key] = true;
+                    // 児童セルの手入力の記録。
+                    // 空欄に戻したとき・配点と同じ値にしたときは旗を消して「自動追従」に戻す。
+                    // （＝配点を変えれば再びそのセルにも反映されるようになる）
+                    const haitenV = cellDataStorage[`kiroku_${term}_haiten-${colName}`] || '';
+                    if (inp.value === '' || inp.value === haitenV) delete manualEditFlags[key];
+                    else manualEditFlags[key] = true;
                     kirokuUpdateAverages();
                 }
                 autoSave();
@@ -3260,7 +3293,9 @@
             try { localStorage.removeItem('seisekiAppData'); } catch (e) {}
             if (lastUser && !saveDisabled) {
                 const sR = doc(db, 'artifacts', appId, 'users', lastUser.uid);
-                await setDoc(sR, { cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: {}, updatedAt: new Date() });
+                await setDoc(sR, { cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: {}, updatedAt: new Date(), lastWriterId: clientId });
+                cloudDirty = false;
+                updateSyncBtnUI();
             }
             renderSubjectSettings(); renderTable(); renderShokenTabs(); showStatus("リセット完了");
         }
