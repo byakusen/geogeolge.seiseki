@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>成績入力管理アプリ</title>
     <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     <style>
         :root {
             --glass-bg: rgba(255, 255, 255, 0.7);
@@ -547,6 +548,13 @@
                 <div id="subjectSettingsList" class="subject-settings-container"></div>
             </div>
             <div class="form-group" style="margin-top: 20px; border-top: 1px solid #eee; padding-top: 20px; align-items: flex-start;">
+                <label>スプレッドシートにバックアップ</label>
+                <div style="padding: 15px; background: #eef9f0; border-radius: 12px; border: 1px solid #b7e4c7; width: 100%; box-sizing: border-box;">
+                    <p style="font-size: 0.85rem; color: #2d6a4f; margin: 0 0 10px 0;">テスト入力・記録・学習の記録・要録・行動の記録・所見など、<b>すべての記録</b>を Excel ファイル（.xlsx）にまとめて書き出します。タブごとにシートを分け、末尾に「全データ」シートも付けます。<br>※教科設定・基準・学年などの「設定」は含みません。</p>
+                    <button class="btn btn-copy" onclick="backupToExcel()" style="justify-content: center;">⬇️ Excelでバックアップ</button>
+                </div>
+            </div>
+            <div class="form-group" style="margin-top: 20px; border-top: 1px solid #eee; padding-top: 20px; align-items: flex-start;">
                 <button class="btn btn-reset" style="width: 200px; justify-content: center;" onclick="resetApp()">🔄 リセット</button>
             </div>
         </div>
@@ -740,7 +748,6 @@
     <div class="menu-item" id="menuDeselect">✕ 選択解除</div>
 </div>
 
-<audio id="soundCorrect" src="https://assets.mixkit.co/active_storage/sfx/2000/2000-preview.mp3"></audio>
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.3.1/firebase-app.js";
@@ -765,7 +772,6 @@
     const tableBody = document.getElementById('tableBody');
     const headerRow = document.getElementById('headerRow');
     const statusMsg = document.getElementById('statusMsg');
-    const soundCorrect = document.getElementById('soundCorrect');
     const termSelector = document.getElementById('termSelector');
     const criteriaTermSelector = document.getElementById('criteriaTermSelector');
     const recordTermSelector = document.getElementById('recordTermSelector');
@@ -785,6 +791,7 @@
 
     let isSelecting = false;
     let startCell = null;
+    let listenersInitialized = false;
     let endCell = null;
 
     let cellDataStorage = {};
@@ -1233,10 +1240,15 @@
                     return;
                 }
             });
-            setupSwipeGestures();
-            setupKeyboardShortcuts();
-            setupAutoScrollSelection();
-            setupColumnKeyNav();
+            // イベント登録は一度きり（onAuthStateChanged はログイン状態が変わるたびに再実行されるため、
+            // 二重登録によるコピーの二重発火・列の飛ばしすぎなどを防ぐ）
+            if (!listenersInitialized) {
+                listenersInitialized = true;
+                setupSwipeGestures();
+                setupKeyboardShortcuts();
+                setupAutoScrollSelection();
+                setupColumnKeyNav();
+            }
         });
     }
 
@@ -3422,6 +3434,197 @@
     }
 
     function showStatus(msg) { statusMsg.textContent = msg; statusMsg.style.display = 'block'; setTimeout(() => { statusMsg.style.display = 'none'; }, 3000); }
+
+    /* ===== すべての記録をスプレッドシート（Excel）にバックアップ =====
+       テスト入力・記録・学習の記録・要録：学習・要録：活動・行動の記録・所見をタブごとにシート化。
+       末尾に「全データ(生)」シートも付けて、取りこぼしのない完全な控えにする。
+       教科設定・基準・学年などの「設定」は含めない（cellDataStorage 以外のため自然に除外）。 */
+    function backupToExcel() {
+        if (typeof XLSX === 'undefined') {
+            alert("バックアップ用の部品(XLSX)が読み込めませんでした。\nインターネット接続を確認して、もう一度お試しください。");
+            return;
+        }
+        const terms = ["1学期", "2学期", "3学期"];
+        const wb = XLSX.utils.book_new();
+        const g = (k) => (cellDataStorage[k] === undefined || cellDataStorage[k] === null) ? "" : cellDataStorage[k];
+        const nameOf = (rowIdx) => g(`${rowIdx}-B`);
+
+        const addSheet = (name, aoa) => {
+            if (!aoa || aoa.length === 0) return;
+            const ws = XLSX.utils.aoa_to_sheet(aoa);
+            let sn = String(name).replace(/[\\\/\?\*\[\]:]/g, '').substring(0, 31) || 'Sheet';
+            const base = sn; let n = 2;
+            while (wb.SheetNames.includes(sn)) { sn = (base.substring(0, 28) + '_' + n); n++; }
+            XLSX.utils.book_append_sheet(wb, ws, sn);
+        };
+
+        // この学期・接頭辞で使われている「列(dash 区切りの後半)」を出現順に集める
+        const collectDashCols = (prefix) => {
+            const cols = [];
+            Object.keys(cellDataStorage).forEach(k => {
+                if (!k.startsWith(prefix)) return;
+                const rest = k.slice(prefix.length);
+                const d = rest.lastIndexOf('-');
+                if (d < 0) return;
+                const c = rest.slice(d + 1);
+                if (!cols.includes(c)) cols.push(c);
+            });
+            cols.sort((a, b) => {
+                const ia = getColIndex(a), ib = getColIndex(b);
+                return (isNaN(ia) ? 999 : ia) - (isNaN(ib) ? 999 : ib);
+            });
+            return cols;
+        };
+        // この接頭辞で使われている「児童番号の後ろの項目(アンダースコア区切り)」を集める
+        const collectUnderscoreCols = (prefix, exclude) => {
+            const cols = [];
+            Object.keys(cellDataStorage).forEach(k => {
+                if (!k.startsWith(prefix)) return;
+                if (exclude && k.startsWith(exclude)) return;
+                const rest = k.slice(prefix.length); // "児童番号_項目…"
+                const u = rest.indexOf('_');
+                if (u < 0) return;
+                const c = rest.slice(u + 1);
+                if (!cols.includes(c)) cols.push(c);
+            });
+            return cols;
+        };
+
+        // 名簿
+        const roster = [["出席番号", "名前"]];
+        for (let i = 1; i <= studentCount; i++) roster.push([i, nameOf(i + headerRowsCount)]);
+        addSheet("名簿", roster);
+
+        // テスト入力（学期ごと：タイトル＝教科、配点、児童の得点）
+        {
+            const aoa = [];
+            terms.forEach(term => {
+                const cols = collectDashCols(`${term}_`);
+                if (cols.length === 0) return;
+                aoa.push([`【${term}】`]);
+                aoa.push(["出席番号", "名前", ...cols.map(c => g(`${term}_1-${c}`) || c)]);
+                aoa.push(["", "配点", ...cols.map(c => g(`${term}_3-${c}`))]);
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`${term}_${r}-${c}`))]);
+                }
+                aoa.push([]);
+            });
+            addSheet("テスト入力", aoa);
+        }
+
+        // 記録（学期ごと：タイトル、配点、児童）
+        {
+            const aoa = [];
+            terms.forEach(term => {
+                const cols = collectDashCols(`kiroku_${term}_`);
+                if (cols.length === 0) return;
+                aoa.push([`【${term}】`]);
+                aoa.push(["出席番号", "名前", ...cols.map(c => g(`kiroku_${term}_title-${c}`) || c)]);
+                aoa.push(["", "配点", ...cols.map(c => g(`kiroku_${term}_haiten-${c}`))]);
+                for (let i = 1; i <= studentCount; i++) {
+                    aoa.push([i, nameOf(i + headerRowsCount), ...cols.map(c => g(`kiroku_${term}_${i}-${c}`))]);
+                }
+                aoa.push([]);
+            });
+            addSheet("記録", aoa);
+        }
+
+        // 学習の記録（学期ごと：児童 × 教科・観点）
+        {
+            const aoa = [];
+            terms.forEach(term => {
+                const cols = collectUnderscoreCols(`record_${term}_`);
+                if (cols.length === 0) return;
+                cols.sort();
+                aoa.push([`【${term}】`]);
+                aoa.push(["出席番号", "名前", ...cols.map(c => c.replace(/_/g, '／'))]);
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`record_${term}_${r}_${c}`))]);
+                }
+                aoa.push([]);
+            });
+            addSheet("学習の記録", aoa);
+        }
+
+        // 要録：学習（年間・学期なし：児童 × 教科・観点）
+        {
+            const cols = collectUnderscoreCols(`yoroku_`, `yoroku_activity_`);
+            if (cols.length) {
+                cols.sort();
+                const aoa = [["出席番号", "名前", ...cols.map(c => c.replace(/_/g, '／'))]];
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`yoroku_${r}_${c}`))]);
+                }
+                addSheet("要録：学習", aoa);
+            }
+        }
+
+        // 要録：活動（児童 × 項目）
+        {
+            const cols = collectUnderscoreCols(`yoroku_activity_`);
+            if (cols.length) {
+                const aoa = [["出席番号", "名前", ...cols]];
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`yoroku_activity_${r}_${c}`))]);
+                }
+                addSheet("要録：活動", aoa);
+            }
+        }
+
+        // 行動の記録（学期ごと：児童 × 項目）
+        {
+            const aoa = [];
+            terms.forEach(term => {
+                const cols = collectUnderscoreCols(`behavior_${term}_`);
+                if (cols.length === 0) return;
+                aoa.push([`【${term}】`]);
+                aoa.push(["出席番号", "名前", ...cols]);
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`behavior_${term}_${r}_${c}`))]);
+                }
+                aoa.push([]);
+            });
+            addSheet("行動の記録", aoa);
+        }
+
+        // 所見（学期ごと：児童 × 項目。総合所見・道徳・外国語・総合的な学習・委員会・クラブ・係活動 など）
+        {
+            const aoa = [];
+            terms.forEach(term => {
+                const cols = collectUnderscoreCols(`shoken_${term}_`);
+                if (cols.length === 0) return;
+                aoa.push([`【${term}】`]);
+                aoa.push(["出席番号", "名前", ...cols]);
+                for (let i = 1; i <= studentCount; i++) {
+                    const r = i + headerRowsCount;
+                    aoa.push([i, nameOf(r), ...cols.map(c => g(`shoken_${term}_${r}_${c}`))]);
+                }
+                aoa.push([]);
+            });
+            addSheet("所見", aoa);
+        }
+
+        // 全データ(生)：取りこぼし防止の完全な控え（キー＝値）
+        {
+            const aoa = [["キー", "値"]];
+            Object.keys(cellDataStorage).sort().forEach(k => aoa.push([k, g(k)]));
+            addSheet("全データ(生)", aoa);
+        }
+
+        if (wb.SheetNames.length === 0) { alert("バックアップできる記録がまだありません。"); return; }
+
+        const now = new Date();
+        const p = (n) => String(n).padStart(2, '0');
+        const fname = `成績バックアップ_${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}.xlsx`;
+        XLSX.writeFile(wb, fname);
+        showStatus("バックアップを保存しました");
+    }
+    window.backupToExcel = backupToExcel;
 
     async function resetApp() {
         if (confirm("リセットしますか？\n（端末・クラウド両方のデータを削除します）")) {
