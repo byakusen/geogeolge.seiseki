@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>成績入力管理アプリ</title>
     <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.5.1/dist/confetti.browser.min.js"></script>
     <style>
         :root {
             --glass-bg: rgba(255, 255, 255, 0.7);
@@ -1236,6 +1235,8 @@
             });
             setupSwipeGestures();
             setupKeyboardShortcuts();
+            setupAutoScrollSelection();
+            setupColumnKeyNav();
         });
     }
 
@@ -2855,6 +2856,140 @@
 
     function moveColumns(dir) { const next = startColIdx + dir; if (next >= 2 && next + visibleColsCount <= totalCols) { startColIdx = next; renderTable(); autoSave(); } }
 
+    /* ===== 選択ドラッグ中の自動スクロール（画面外の行も選択できるようにする） =====
+       対象タブ：記録／要録：学習／要録：活動／行動の記録／所見（.select-cell を使うタブ）。
+       ドラッグ中に表の上端・下端へポインタを寄せると表が自動でスクロールし、
+       新しく現れた行も選択範囲に含める。端に置いたままなら止まらずスクロールし続ける。 */
+    let selPointerX = 0, selPointerY = 0, autoScrollRAF = null;
+
+    function activeSelectWrapper() {
+        const activeTab = document.querySelector('.tab-content.active');
+        if (!activeTab) return null;
+        return activeTab.querySelector('.table-wrapper');
+    }
+
+    // 画面上の座標から、その位置にある選択セル（.select-cell）を探す
+    function selectCellFromPoint(x, y) {
+        const el = document.elementFromPoint(x, y);
+        if (!el || !el.closest) return null;
+        const direct = el.closest('.select-cell');
+        if (direct) return direct;
+        const tr = el.closest('tr');
+        if (tr) return tr.querySelector('.select-cell');
+        return null;
+    }
+
+    // startCell から指定セルまでを矩形選択する（各タブの mouseenter と同じ範囲ロジック）
+    function extendSelectionToCell(cell) {
+        if (!isSelecting || !startCell || !cell) return;
+        if (!cell.classList.contains('select-cell')) return;
+        const table = cell.closest('table');
+        if (!table) return;
+        const endR = parseInt(cell.dataset.student);
+        if (isNaN(endR)) return;
+        const endC = parseInt(cell.dataset.colidx) || 0;
+        const startC = parseInt(startCell.c) || 0;
+        const rMin = Math.min(startCell.r, endR), rMax = Math.max(startCell.r, endR);
+        const cMin = Math.min(startC, endC), cMax = Math.max(startC, endC);
+        table.querySelectorAll('.select-cell').forEach(s => {
+            const r = parseInt(s.dataset.student);
+            const c = parseInt(s.dataset.colidx) || 0;
+            if (r >= rMin && r <= rMax && c >= cMin && c <= cMax) s.classList.add('selected');
+            else s.classList.remove('selected');
+        });
+    }
+
+    // 端に寄っている間だけ、1フレームごとに少しずつスクロール＆選択を広げる
+    function autoScrollTick() {
+        autoScrollRAF = null;
+        if (!isSelecting) return;
+        const wrapper = activeSelectWrapper();
+        if (!wrapper) return;
+        const rect = wrapper.getBoundingClientRect();
+        const EDGE = 50;       // 端からこの距離(px)に入ると自動スクロール
+        const MAX_SPEED = 20;  // 1フレームあたりの最大スクロール量(px)
+
+        // 上部に固定されているヘッダー・左に固定されている列（No/名前）のぶんは、端判定の内側に寄せる
+        let topInset = 0, leftInset = 0;
+        const table = wrapper.querySelector('table');
+        if (table) {
+            const topEl = table.querySelector('.record-sticky-top2') || table.querySelector('.record-sticky-top') || table.querySelector('th');
+            if (topEl) topInset = topEl.getBoundingClientRect().bottom - rect.top;
+            const leftEl = table.querySelector('.record-sticky-left2') || table.querySelector('.record-sticky-left');
+            if (leftEl) leftInset = leftEl.getBoundingClientRect().right - rect.left;
+        }
+
+        const topZone = rect.top + topInset + EDGE;
+        const botZone = rect.bottom - EDGE;
+        const leftZone = rect.left + leftInset + EDGE;
+        const rightZone = rect.right - EDGE;
+
+        let dy = 0, dx = 0;
+        if (selPointerY < topZone) dy = -Math.max(1, Math.ceil(MAX_SPEED * Math.min(1, (topZone - selPointerY) / EDGE)));
+        else if (selPointerY > botZone) dy = Math.max(1, Math.ceil(MAX_SPEED * Math.min(1, (selPointerY - botZone) / EDGE)));
+        if (selPointerX < leftZone) dx = -Math.max(1, Math.ceil(MAX_SPEED * Math.min(1, (leftZone - selPointerX) / EDGE)));
+        else if (selPointerX > rightZone) dx = Math.max(1, Math.ceil(MAX_SPEED * Math.min(1, (selPointerX - rightZone) / EDGE)));
+
+        if (dy === 0 && dx === 0) return; // 端から離れたら停止
+
+        const beforeTop = wrapper.scrollTop, beforeLeft = wrapper.scrollLeft;
+        if (dy !== 0) wrapper.scrollTop = beforeTop + dy;
+        if (dx !== 0) wrapper.scrollLeft = beforeLeft + dx;
+        const movedY = wrapper.scrollTop !== beforeTop;
+        const movedX = wrapper.scrollLeft !== beforeLeft;
+        if (!movedY && !movedX) return; // これ以上スクロールできない（端到達）→停止
+
+        // ポインタが表の外に出ていても、表の内側に寄せた点で対象セルを拾って選択を広げる
+        let sampleY = selPointerY;
+        if (dy > 0) sampleY = Math.min(selPointerY, rect.bottom - 4);
+        else if (dy < 0) sampleY = Math.max(selPointerY, rect.top + topInset + 4);
+        sampleY = Math.min(Math.max(sampleY, rect.top + topInset + 4), rect.bottom - 4);
+
+        let sampleX = selPointerX;
+        if (dx > 0) sampleX = Math.min(selPointerX, rect.right - 4);
+        else if (dx < 0) sampleX = Math.max(selPointerX, rect.left + leftInset + 4);
+        sampleX = Math.min(Math.max(sampleX, rect.left + leftInset + 4), rect.right - 4);
+
+        const cell = selectCellFromPoint(sampleX, sampleY);
+        if (cell) extendSelectionToCell(cell);
+
+        autoScrollRAF = requestAnimationFrame(autoScrollTick);
+    }
+
+    function setupAutoScrollSelection() {
+        // ドラッグ選択中のみ動作。ポインタ位置を追い、端なら自動スクロールを始動。
+        document.addEventListener('mousemove', (e) => {
+            if (!isSelecting) return;
+            selPointerX = e.clientX;
+            selPointerY = e.clientY;
+            const cell = selectCellFromPoint(selPointerX, selPointerY);
+            if (cell) extendSelectionToCell(cell);
+            if (autoScrollRAF == null) autoScrollRAF = requestAnimationFrame(autoScrollTick);
+        }, true);
+    }
+
+    /* ===== キーボードの ← → で列を送る（記録／テスト入力タブ） =====
+       セルにフォーカスがあるときは各セルのキー処理（1列ずつ移動＋端で自動ページ送り）に任せる。
+       ボタンを押した後などでセルにフォーカスが無いときは、ここで列ページを送る。 */
+    function setupColumnKeyNav() {
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+            if (e.defaultPrevented) return;                 // セル側で処理済みなら何もしない
+            if (e.isComposing || e.keyCode === 229) return; // 日本語入力の変換中は無視
+            const activeTab = document.querySelector('.tab-content.active');
+            if (!activeTab) return;
+            const id = activeTab.id;
+            if (id !== 'tab-entry' && id !== 'tab-kiroku') return;
+            // 編集セルにフォーカスがあるときはセル側に任せる（二重ページ送り防止）
+            const ae = document.activeElement;
+            if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA') && activeTab.contains(ae)) return;
+            e.preventDefault();
+            const dir = (e.key === 'ArrowRight') ? 1 : -1;
+            if (id === 'tab-entry') moveColumns(dir);
+            else kirokuMoveColumns(dir);
+        });
+    }
+
     function setupSwipeGestures() {
         const wrappers = document.querySelectorAll('.table-wrapper');
         wrappers.forEach(wrapper => {
@@ -3047,11 +3182,13 @@
                 if (!handled) return;
                 e.preventDefault();
                 if (targetRow === krow && targetCol === colName) return;
-                const t = document.querySelector(`#kirokuTableBody .kiroku-cell[data-krow="${targetRow}"][data-col="${targetCol}"]`);
+                const kSel = `#kirokuTableBody .kiroku-cell[data-krow="${targetRow}"][data-col="${targetCol}"]`;
+                const t = document.querySelector(kSel);
                 if (t) {
                     t.focus({ preventScroll: true });
                     if (t.select) t.select();
                     if (targetRow !== 'title' && targetRow !== 'haiten') ensureKirokuCellVisible(t);
+                    requestAnimationFrame(() => { const t2 = document.querySelector(kSel); if (t2 && document.activeElement !== t2) { t2.focus({ preventScroll: true }); if (t2.select) t2.select(); } });
                 }
             });
             td.appendChild(inp);
@@ -3198,7 +3335,7 @@
                 else if (e.key === 'ArrowLeft') { e.preventDefault(); if (c === 'B') nc = 'A'; else if (c !== 'A' && c !== 'AB') { const idx = getColIndex(c); if (idx === startColIdx) { if (startColIdx > 2) { moveColumns(-1); nc = getColName(idx - 1); } else nc = 'B'; } else nc = getColName(idx - 1); } }
                 if (nr !== r || nc !== c) {
                     const s = nc === 'AB' ? `.input-cell[data-row="${nr}"][data-col=\"AB\"]` : `.input-cell[data-row="${nr}"][data-col="${nc}"]`;
-                    const n = document.querySelector(s); if (n) { n.focus({ preventScroll: true }); if (n.select) n.select(); if (nr > 2) ensureEntryCellVisible(n); } else if (nr > rowCount) showSuccess();
+                    const n = document.querySelector(s); if (n) { n.focus({ preventScroll: true }); if (n.select) n.select(); if (nr > 2) ensureEntryCellVisible(n); requestAnimationFrame(() => { const n2 = document.querySelector(s); if (n2 && document.activeElement !== n2) { n2.focus({ preventScroll: true }); if (n2.select) n2.select(); } }); } else if (nr > rowCount) showSuccess();
                 }
             });
             input.addEventListener('mousedown', (e) => {
@@ -3354,7 +3491,7 @@
         document.getElementById('studentPasteArea').value = "";
     }
 
-    function showSuccess() { soundCorrect.play(); confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } }); }
+    function showSuccess() { /* クラッカー演出（紙吹雪・効果音）は削除しました */ }
 
     window.copyTableData = copyTableData; window.resetApp = resetApp; window.moveColumns = moveColumns;
     window.switchTab = switchTab; window.toggleAuthModal = toggleAuthModal;
