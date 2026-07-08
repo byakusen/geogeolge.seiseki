@@ -1269,14 +1269,14 @@
             
             if (i <= headerRowsCount) {
                 const tdM = document.createElement('td'); tdM.colSpan = 2; tdM.style.borderRight = "2px solid red";
-                let val = i === 1 ? (cellDataStorage[`${term}_${i}-AB`] || "分類") : (i === 2 ? (cellDataStorage[`${term}_${i}-AB`] || "タイトル") : (cellDataStorage[`${term}_${i}-AB`] || "配点設定"));
+                let val = i === 1 ? (cellDataStorage[`${i}-LBL`] || "分類") : (i === 2 ? (cellDataStorage[`${i}-LBL`] || "タイトル") : (cellDataStorage[`${i}-LBL`] || "配点設定"));
                 if (i <= 2) { tdM.style.position = 'sticky'; tdM.style.top = (i * 40) + "px"; tdM.style.zIndex = "8"; tdM.style.backgroundColor = "white"; }
-                tdM.innerHTML = `<input type="text" class="input-cell" data-row="${i}" data-col="AB" value="${val}" style="text-align: center; font-size: 1.35rem; font-weight: bold; color: var(--primary-color);">`;
+                tdM.innerHTML = `<input type="text" class="input-cell" data-row="${i}" data-col="LBL" value="${val}" style="text-align: center; font-size: 1.35rem; font-weight: bold; color: var(--primary-color);">`;
                 tr.appendChild(tdM);
             } else if (i >= rowCount - 1) {
                 const tdM = document.createElement('td'); tdM.colSpan = 2; tdM.style.borderRight = "2px solid red";
                 const label = i === rowCount - 1 ? "平均点" : "テスト平均点"; const color = i === rowCount - 1 ? "blue" : "red";
-                tdM.innerHTML = `<input type="text" class="input-cell" data-row="${i}" data-col="AB" value="${label}" readonly style="text-align: center; font-size: 1.35rem; font-weight: bold; color: ${color};">`;
+                tdM.innerHTML = `<input type="text" class="input-cell" data-row="${i}" data-col="LBL" value="${label}" readonly style="text-align: center; font-size: 1.35rem; font-weight: bold; color: ${color};">`;
                 tr.appendChild(tdM);
             } else {
                 const aVal = cellDataStorage[`${i}-A`] !== undefined ? cellDataStorage[`${i}-A`] : (i - headerRowsCount);
@@ -3316,10 +3316,10 @@
             input.addEventListener('input', (e) => {
                 const term = termSelector.value;
                 const r = parseInt(input.dataset.row); const c = input.dataset.col; 
-                const k = (r > headerRowsCount && r < rowCount - 1) || (r <= headerRowsCount && c !== 'A' && c !== 'B' && c !== 'AB') ? `${term}_${r}-${c}` : `${r}-${c}`;
+                const k = (r > headerRowsCount && r < rowCount - 1) || (r <= headerRowsCount && c !== 'A' && c !== 'B' && c !== 'LBL') ? `${term}_${r}-${c}` : `${r}-${c}`;
                 cellDataStorage[k] = e.target.value;
                 if (r > headerRowsCount && r < rowCount - 1 && input.classList.contains('cell-score')) manualEditFlags[k] = true;
-                if (r === 1 && c !== 'AB' && c !== 'A' && c !== 'B') {
+                if (r === 1 && c !== 'LBL' && c !== 'A' && c !== 'B') {
                     const scInp = document.querySelector(`.input-cell[data-row="3"][data-col="${c}"]`); let nV = "";
                     if (e.target.value.includes('：')) { const p = e.target.value.split('：'); if (subjectSettings[p[0]]) nV = subjectSettings[p[0]][p[1]]; }
                     if (nV !== "") {
@@ -3343,10 +3343,10 @@
                 let nr = r; let nc = c;
                 if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); nr++; }
                 else if (e.key === 'ArrowUp') { e.preventDefault(); nr--; }
-                else if (e.key === 'ArrowRight') { e.preventDefault(); if (c === 'A') nc = 'B'; else if (c === 'B' || c === 'AB') nc = getColName(startColIdx); else { const idx = getColIndex(c); if (idx + 1 >= startColIdx + visibleColsCount) moveColumns(1); nc = getColName(idx + 1); } }
-                else if (e.key === 'ArrowLeft') { e.preventDefault(); if (c === 'B') nc = 'A'; else if (c !== 'A' && c !== 'AB') { const idx = getColIndex(c); if (idx === startColIdx) { if (startColIdx > 2) { moveColumns(-1); nc = getColName(idx - 1); } else nc = 'B'; } else nc = getColName(idx - 1); } }
+                else if (e.key === 'ArrowRight') { e.preventDefault(); if (c === 'A') nc = 'B'; else if (c === 'B' || c === 'LBL') nc = getColName(startColIdx); else { const idx = getColIndex(c); if (idx + 1 >= startColIdx + visibleColsCount) moveColumns(1); nc = getColName(idx + 1); } }
+                else if (e.key === 'ArrowLeft') { e.preventDefault(); if (c === 'B') nc = 'A'; else if (c !== 'A' && c !== 'LBL') { const idx = getColIndex(c); if (idx === startColIdx) { if (startColIdx > 2) { moveColumns(-1); nc = getColName(idx - 1); } else nc = 'B'; } else nc = getColName(idx - 1); } }
                 if (nr !== r || nc !== c) {
-                    const s = nc === 'AB' ? `.input-cell[data-row="${nr}"][data-col=\"AB\"]` : `.input-cell[data-row="${nr}"][data-col="${nc}"]`;
+                    const s = `.input-cell[data-row="${nr}"][data-col="${nc}"]`;
                     const n = document.querySelector(s); if (n) { n.focus({ preventScroll: true }); if (n.select) n.select(); if (nr > 2) ensureEntryCellVisible(n); requestAnimationFrame(() => { const n2 = document.querySelector(s); if (n2 && document.activeElement !== n2) { n2.focus({ preventScroll: true }); if (n2.select) n2.select(); } }); } else if (nr > rowCount) showSuccess();
                 }
             });
@@ -3435,20 +3435,18 @@
 
     function showStatus(msg) { statusMsg.textContent = msg; statusMsg.style.display = 'block'; setTimeout(() => { statusMsg.style.display = 'none'; }, 3000); }
 
-    /* ===== すべての記録をスプレッドシート（Excel）にバックアップ =====
-       テスト入力・記録・学習の記録・要録：学習・要録：活動・行動の記録・所見をタブごとにシート化。
-       末尾に「全データ(生)」シートも付けて、取りこぼしのない完全な控えにする。
-       教科設定・基準・学年などの「設定」は含めない（cellDataStorage 以外のため自然に除外）。 */
+    /* ===== すべての記録を Excel にバックアップ（アプリの表示をそのまま書き出す） =====
+       ・並び順や自動計算値をアプリと一致させるため、各タブを実際に描画してから読み取る。
+       ・テスト入力／記録はページ表示（列送り）のため、cellDataStorage から直接読む。
+       ・「設定」（教科設定・基準・学年）は含めない。 */
     function backupToExcel() {
         if (typeof XLSX === 'undefined') {
             alert("バックアップ用の部品(XLSX)が読み込めませんでした。\nインターネット接続を確認して、もう一度お試しください。");
             return;
         }
-        const terms = ["1学期", "2学期", "3学期"];
         const wb = XLSX.utils.book_new();
         const g = (k) => (cellDataStorage[k] === undefined || cellDataStorage[k] === null) ? "" : cellDataStorage[k];
         const nameOf = (rowIdx) => g(`${rowIdx}-B`);
-
         const addSheet = (name, aoa) => {
             if (!aoa || aoa.length === 0) return;
             const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -3457,9 +3455,32 @@
             while (wb.SheetNames.includes(sn)) { sn = (base.substring(0, 28) + '_' + n); n++; }
             XLSX.utils.book_append_sheet(wb, ws, sn);
         };
-
-        // この学期・接頭辞で使われている「列(dash 区切りの後半)」を出現順に集める
-        const collectDashCols = (prefix) => {
+        // 描画済みの表から読み取る（列は画面の左→右＝アプリ順で並ぶ）
+        const scrapeTable = (tbodyId, cellClass, colAttrs) => {
+            const cols = []; const seen = new Set(); const rowMap = new Map();
+            const body = document.getElementById(tbodyId);
+            if (!body) return { cols, rowMap };
+            body.querySelectorAll('.' + cellClass).forEach(inp => {
+                if (inp.dataset.student === undefined) return;
+                const parts = colAttrs.map(a => inp.dataset[a] || "");
+                const key = parts.join(' / ');
+                if (!seen.has(key)) { seen.add(key); cols.push({ key, parts }); }
+                const ri = parseInt(inp.dataset.student);
+                if (!rowMap.has(ri)) rowMap.set(ri, {});
+                rowMap.get(ri)[key] = inp.value;
+            });
+            return { cols, rowMap };
+        };
+        const gridToAoA = (scr, labelFn) => {
+            const aoa = [["出席番号", "名前", ...scr.cols.map(c => labelFn ? labelFn(c) : c.key)]];
+            for (let i = 1; i <= studentCount; i++) {
+                const ri = i + headerRowsCount;
+                const row = scr.rowMap.get(ri) || {};
+                aoa.push([i, nameOf(ri), ...scr.cols.map(c => (row[c.key] !== undefined ? row[c.key] : ""))]);
+            }
+            return aoa;
+        };
+        const collectDashCols = (prefix, excludeCol) => {
             const cols = [];
             Object.keys(cellDataStorage).forEach(k => {
                 if (!k.startsWith(prefix)) return;
@@ -3467,43 +3488,39 @@
                 const d = rest.lastIndexOf('-');
                 if (d < 0) return;
                 const c = rest.slice(d + 1);
+                if (excludeCol && c === excludeCol) return;
                 if (!cols.includes(c)) cols.push(c);
             });
             cols.sort((a, b) => {
                 const ia = getColIndex(a), ib = getColIndex(b);
-                return (isNaN(ia) ? 999 : ia) - (isNaN(ib) ? 999 : ib);
+                return (isNaN(ia) ? 9999 : ia) - (isNaN(ib) ? 9999 : ib);
             });
             return cols;
         };
-        // この接頭辞で使われている「児童番号の後ろの項目(アンダースコア区切り)」を集める
-        const collectUnderscoreCols = (prefix, exclude) => {
-            const cols = [];
-            Object.keys(cellDataStorage).forEach(k => {
-                if (!k.startsWith(prefix)) return;
-                if (exclude && k.startsWith(exclude)) return;
-                const rest = k.slice(prefix.length); // "児童番号_項目…"
-                const u = rest.indexOf('_');
-                if (u < 0) return;
-                const c = rest.slice(u + 1);
-                if (!cols.includes(c)) cols.push(c);
-            });
-            return cols;
-        };
+
+        const terms3 = ["1学期", "2学期", "3学期"];
+
+        // 現在の選択状態を保存（あとで元に戻す）
+        const savedRecordTerm = recordTermSelector ? recordTermSelector.value : null;
+        const savedBehaviorTerm = behaviorTermSelector ? behaviorTermSelector.value : null;
+        const savedShokenTerm = shokenTermSelector ? shokenTermSelector.value : null;
 
         // 名簿
-        const roster = [["出席番号", "名前"]];
-        for (let i = 1; i <= studentCount; i++) roster.push([i, nameOf(i + headerRowsCount)]);
-        addSheet("名簿", roster);
-
-        // テスト入力（学期ごと：タイトル＝教科、配点、児童の得点）
         {
+            const roster = [["出席番号", "名前"]];
+            for (let i = 1; i <= studentCount; i++) roster.push([i, nameOf(i + headerRowsCount)]);
+            addSheet("名簿", roster);
+        }
+
+        // テスト入力（学期ごとにブロック：分類＋タイトル＝テスト名。配点は載せない）
+        try {
             const aoa = [];
-            terms.forEach(term => {
+            terms3.forEach(term => {
                 const cols = collectDashCols(`${term}_`);
                 if (cols.length === 0) return;
                 aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols.map(c => g(`${term}_1-${c}`) || c)]);
-                aoa.push(["", "配点", ...cols.map(c => g(`${term}_3-${c}`))]);
+                aoa.push(["", "分類", ...cols.map(c => g(`${term}_1-${c}`))]);
+                aoa.push(["出席番号", "名前", ...cols.map(c => g(`${term}_2-${c}`))]);
                 for (let i = 1; i <= studentCount; i++) {
                     const r = i + headerRowsCount;
                     aoa.push([i, nameOf(r), ...cols.map(c => g(`${term}_${r}-${c}`))]);
@@ -3511,110 +3528,130 @@
                 aoa.push([]);
             });
             addSheet("テスト入力", aoa);
-        }
+        } catch (e) { console.error("テスト入力の書き出しでエラー", e); }
 
-        // 記録（学期ごと：タイトル、配点、児童）
-        {
+        // 記録（学期ごとにブロック：タイトル＝名前を見出しに。配点は載せない）
+        try {
             const aoa = [];
-            terms.forEach(term => {
+            terms3.forEach(term => {
                 const cols = collectDashCols(`kiroku_${term}_`);
                 if (cols.length === 0) return;
                 aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols.map(c => g(`kiroku_${term}_title-${c}`) || c)]);
-                aoa.push(["", "配点", ...cols.map(c => g(`kiroku_${term}_haiten-${c}`))]);
+                aoa.push(["出席番号", "名前", ...cols.map(c => g(`kiroku_${term}_title-${c}`))]);
                 for (let i = 1; i <= studentCount; i++) {
                     aoa.push([i, nameOf(i + headerRowsCount), ...cols.map(c => g(`kiroku_${term}_${i}-${c}`))]);
                 }
                 aoa.push([]);
             });
             addSheet("記録", aoa);
-        }
+        } catch (e) { console.error("記録の書き出しでエラー", e); }
 
-        // 学習の記録（学期ごと：児童 × 教科・観点）
-        {
-            const aoa = [];
-            terms.forEach(term => {
-                const cols = collectUnderscoreCols(`record_${term}_`);
-                if (cols.length === 0) return;
-                cols.sort();
-                aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols.map(c => c.replace(/_/g, '／'))]);
-                for (let i = 1; i <= studentCount; i++) {
-                    const r = i + headerRowsCount;
-                    aoa.push([i, nameOf(r), ...cols.map(c => g(`record_${term}_${r}_${c}`))]);
-                }
-                aoa.push([]);
+        // 学習の記録（学期ごとに別シート・アプリの教科／観点順・自動判定値も反映）
+        try {
+            terms3.forEach(term => {
+                if (recordTermSelector) recordTermSelector.value = term;
+                renderRecordTable();
+                const scr = scrapeTable('recordTableBody', 'select-cell', ['sj', 'item']);
+                addSheet(`学習の記録：${term}`, gridToAoA(scr, c => `${c.parts[0]} ${c.parts[1]}`));
             });
-            addSheet("学習の記録", aoa);
-        }
+        } catch (e) { console.error("学習の記録の書き出しでエラー", e); }
 
-        // 要録：学習（年間・学期なし：児童 × 教科・観点）
-        {
-            const cols = collectUnderscoreCols(`yoroku_`, `yoroku_activity_`);
-            if (cols.length) {
-                cols.sort();
-                const aoa = [["出席番号", "名前", ...cols.map(c => c.replace(/_/g, '／'))]];
+        // 要録：学習（年間・アプリの教科／観点順・自動判定値も反映）
+        try {
+            renderYorokuTable();
+            const scr = scrapeTable('yorokuTableBody', 'yoroku-cell', ['sj', 'item']);
+            addSheet("要録：学習", gridToAoA(scr, c => `${c.parts[0]} ${c.parts[1]}`));
+        } catch (e) { console.error("要録：学習の書き出しでエラー", e); }
+
+        // 要録：活動
+        try {
+            renderYorokuActivityTable();
+            const scr = scrapeTable('yorokuActivityTableBody', 'yoroku-activity-cell', ['item']);
+            addSheet("要録：活動", gridToAoA(scr, c => c.parts[0]));
+        } catch (e) { console.error("要録：活動の書き出しでエラー", e); }
+
+        // 行動の記録（学期ごとに別シート）＋ 要録：行動
+        try {
+            terms3.forEach(term => {
+                if (behaviorTermSelector) behaviorTermSelector.value = term;
+                renderBehaviorTable();
+                const scr = scrapeTable('behaviorTableBody', 'behavior-cell', ['item']);
+                addSheet(`行動の記録：${term}`, gridToAoA(scr, c => c.parts[0]));
+            });
+            if (behaviorTermSelector) behaviorTermSelector.value = "要録";
+            renderBehaviorTable();
+            const scrY = scrapeTable('behaviorTableBody', 'behavior-cell', ['item']);
+            addSheet("要録：行動", gridToAoA(scrY, c => c.parts[0]));
+        } catch (e) { console.error("行動の記録の書き出しでエラー", e); }
+
+        // 所見（サブ項目ごとに別シート。各シートは 出席番号・名前・1〜3学期）
+        try {
+            const grade = parseInt(gradeSelector.value);
+            let sogoItems;
+            if (grade <= 2) sogoItems = ["総合所見", "道徳"];
+            else if (grade <= 4) sogoItems = ["総合所見", "道徳", "外国語", "総合的な学習"];
+            else sogoItems = ["総合所見", "道徳", "総合的な学習"];
+
+            sogoItems.forEach(item => {
+                const perTerm = {};
+                terms3.forEach(term => {
+                    if (shokenTermSelector) shokenTermSelector.value = term;
+                    renderSogoShokenTable(item);
+                    perTerm[term] = scrapeTable('shokenTableBody', 'shoken-cell', ['item']).rowMap;
+                });
+                const aoa = [["出席番号", "名前", "1学期", "2学期", "3学期"]];
+                let hasAny = false;
                 for (let i = 1; i <= studentCount; i++) {
-                    const r = i + headerRowsCount;
-                    aoa.push([i, nameOf(r), ...cols.map(c => g(`yoroku_${r}_${c}`))]);
+                    const ri = i + headerRowsCount;
+                    const v = (t) => { const m = perTerm[t].get(ri) || {}; return m[item] !== undefined ? m[item] : ""; };
+                    const a = v("1学期"), b = v("2学期"), c = v("3学期");
+                    if (a || b || c) hasAny = true;
+                    aoa.push([i, nameOf(ri), a, b, c]);
                 }
-                addSheet("要録：学習", aoa);
+                if (hasAny) addSheet(`所見：${item}`, aoa);
+            });
+
+            // 所見：特別活動（委員会／クラブ／係活動 を学期ごとに）
+            const perTermToku = {};
+            terms3.forEach(term => {
+                if (shokenTermSelector) shokenTermSelector.value = term;
+                renderTokubetsuKatsudoTable();
+                perTermToku[term] = scrapeTable('shokenTableBody', 'toku-cell', ['item']).rowMap;
+            });
+            const th = ["出席番号", "名前"];
+            terms3.forEach(t => { th.push(`${t} 委員会`, `${t} クラブ`, `${t} 係活動`); });
+            const aoaT = [th];
+            let tokuHas = false;
+            for (let i = 1; i <= studentCount; i++) {
+                const ri = i + headerRowsCount;
+                const row = [i, nameOf(ri)];
+                terms3.forEach(t => {
+                    const m = perTermToku[t].get(ri) || {};
+                    ["委員会", "クラブ", "係活動"].forEach(it => {
+                        const val = m[it] !== undefined ? m[it] : "";
+                        if (val) tokuHas = true;
+                        row.push(val);
+                    });
+                });
+                aoaT.push(row);
             }
-        }
+            if (tokuHas) addSheet("所見：特別活動", aoaT);
+        } catch (e) { console.error("所見の書き出しでエラー", e); }
 
-        // 要録：活動（児童 × 項目）
-        {
-            const cols = collectUnderscoreCols(`yoroku_activity_`);
-            if (cols.length) {
-                const aoa = [["出席番号", "名前", ...cols]];
-                for (let i = 1; i <= studentCount; i++) {
-                    const r = i + headerRowsCount;
-                    aoa.push([i, nameOf(r), ...cols.map(c => g(`yoroku_activity_${r}_${c}`))]);
-                }
-                addSheet("要録：活動", aoa);
-            }
-        }
-
-        // 行動の記録（学期ごと：児童 × 項目）
-        {
-            const aoa = [];
-            terms.forEach(term => {
-                const cols = collectUnderscoreCols(`behavior_${term}_`);
-                if (cols.length === 0) return;
-                aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols]);
-                for (let i = 1; i <= studentCount; i++) {
-                    const r = i + headerRowsCount;
-                    aoa.push([i, nameOf(r), ...cols.map(c => g(`behavior_${term}_${r}_${c}`))]);
-                }
-                aoa.push([]);
-            });
-            addSheet("行動の記録", aoa);
-        }
-
-        // 所見（学期ごと：児童 × 項目。総合所見・道徳・外国語・総合的な学習・委員会・クラブ・係活動 など）
-        {
-            const aoa = [];
-            terms.forEach(term => {
-                const cols = collectUnderscoreCols(`shoken_${term}_`);
-                if (cols.length === 0) return;
-                aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols]);
-                for (let i = 1; i <= studentCount; i++) {
-                    const r = i + headerRowsCount;
-                    aoa.push([i, nameOf(r), ...cols.map(c => g(`shoken_${term}_${r}_${c}`))]);
-                }
-                aoa.push([]);
-            });
-            addSheet("所見", aoa);
-        }
-
-        // 全データ(生)：取りこぼし防止の完全な控え（キー＝値）
-        {
+        // 予備：全データ（キー＝値。取りこぼし防止の完全な控え）
+        try {
             const aoa = [["キー", "値"]];
             Object.keys(cellDataStorage).sort().forEach(k => aoa.push([k, g(k)]));
-            addSheet("全データ(生)", aoa);
-        }
+            addSheet("（予備）全データ", aoa);
+        } catch (e) { console.error("全データの書き出しでエラー", e); }
+
+        // 画面表示を元に戻す
+        try {
+            if (recordTermSelector && savedRecordTerm !== null) recordTermSelector.value = savedRecordTerm;
+            if (behaviorTermSelector && savedBehaviorTerm !== null) behaviorTermSelector.value = savedBehaviorTerm;
+            if (shokenTermSelector && savedShokenTerm !== null) shokenTermSelector.value = savedShokenTerm;
+            renderRecordTable(); renderYorokuTable(); renderYorokuActivityTable(); renderBehaviorTable(); renderShokenTabs();
+        } catch (e) { console.error("表示の復元でエラー", e); }
 
         if (wb.SheetNames.length === 0) { alert("バックアップできる記録がまだありません。"); return; }
 
