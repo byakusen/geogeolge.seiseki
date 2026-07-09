@@ -99,6 +99,15 @@
             color: var(--primary-color);
         }
 
+        /* 見出しの横に出す「入力できる文字」の案内 */
+        .input-hint {
+            margin-left: 12px;
+            font-size: 1.1rem;
+            font-weight: normal;
+            color: #555;
+            white-space: nowrap;
+        }
+
         .toolbar {
             display: flex;
             gap: 10px;
@@ -638,7 +647,7 @@
 
     <div id="tab-record" class="tab-content">
         <div class="header">
-            <h1>学習の記録</h1>
+            <h1>学習の記録<span class="input-hint">（A・C・/ を入力）</span></h1>
         </div>
         <div class="table-controls">
             <select id="recordTermSelector" class="term-select">
@@ -686,7 +695,7 @@
 
     <div id="tab-behavior" class="tab-content">
         <div class="header">
-            <h1>行動の記録</h1>
+            <h1>行動の記録<span class="input-hint" id="behaviorHint">（○・△ を入力）</span></h1>
         </div>
         <div class="table-controls">
             <select id="behaviorTermSelector" class="term-select">
@@ -2151,6 +2160,10 @@
 
         const term = document.getElementById('behaviorTermSelector').value;
         const items = ["基本的な生活習慣", "健康・体力の向上", "自主・自律", "責任感", "創意工夫", "思いやり・協力", "生命尊重・自然愛護", "勤労・生産", "公正・公平", "公共心・公徳心"];
+
+        // 見出し横の案内（「要録」は○のみ）
+        const behaviorHint = document.getElementById('behaviorHint');
+        if (behaviorHint) behaviorHint.textContent = (term === "要録") ? "（○ を入力）" : "（○・△ を入力）";
 
         const header = document.getElementById('behaviorHeader');
         let hRow = `<tr class="header-row"><th class="col-a record-sticky-top record-sticky-left record-corner">No</th><th class="col-b record-sticky-top record-sticky-left2 record-corner" style="border-right: 2px solid red;">名前</th>`;
