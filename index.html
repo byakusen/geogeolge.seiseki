@@ -574,6 +574,7 @@
             <h1>記録シート</h1>
             <div class="toolbar">
                 <span style="font-size: 0.85rem; color: #636e72;">※ ここは記録専用です。成績には反映されません。</span>
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
             </div>
         </div>
 
@@ -602,7 +603,7 @@
             <div class="toolbar">
                 <button id="authBtn" class="btn btn-auth" onclick="toggleAuthModal()">🔑 ログイン</button>
                 <button class="btn btn-copy" onclick="copyTableData()">📋 スプレッドシート用にコピー</button>
-                <button id="syncBtn" class="btn btn-auth" onclick="manualSync()">☁️ 同期</button>
+                <button id="syncBtn" class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
             </div>
         </div>
 
@@ -628,6 +629,9 @@
     <div id="tab-criteria" class="tab-content">
         <div class="header">
             <h1>評価基準・集計</h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-controls">
             <select id="criteriaTermSelector" class="term-select">
@@ -648,6 +652,9 @@
     <div id="tab-record" class="tab-content">
         <div class="header">
             <h1>学習の記録<span class="input-hint">（A・C・/ を入力）</span></h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-controls">
             <select id="recordTermSelector" class="term-select">
@@ -668,6 +675,9 @@
     <div id="tab-yoroku" class="tab-content">
         <div class="header">
             <h1>要録：学習</h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-controls">
             <button id="toggleYorokuBtn" class="btn btn-copy" onclick="toggleYorokuGrades()">B・2を一括入力</button>
@@ -683,6 +693,9 @@
     <div id="tab-yoroku_activity" class="tab-content">
         <div class="header">
             <h1>要録：活動</h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-wrapper">
             <table id="yorokuActivityTable" style="min-width: 600px;">
@@ -696,6 +709,9 @@
     <div id="tab-behavior" class="tab-content">
         <div class="header">
             <h1>行動の記録<span class="input-hint" id="behaviorHint">（○・△ を入力）</span></h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-controls">
             <select id="behaviorTermSelector" class="term-select">
@@ -716,6 +732,9 @@
     <div id="tab-shoken" class="tab-content">
         <div class="header">
             <h1>所見</h1>
+            <div class="toolbar">
+                <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
+            </div>
         </div>
         <div class="table-controls" style="display: flex; justify-content: space-between; width: 100%; box-sizing: border-box; padding: 0 10px;">
             <div id="shokenTabs" style="display: flex; gap: 10px; flex-wrap: wrap;">
@@ -949,10 +968,12 @@
     }
 
     // 「同期」ボタンの表示を更新（未同期の変更があるときは●を付ける）
+    // 各タブに同じボタンを置いているので、.sync-btn すべてをまとめて更新する。
     function updateSyncBtnUI() {
-        const btn = document.getElementById('syncBtn');
-        if (!btn || btn.disabled) return;
-        btn.textContent = cloudDirty ? '☁️ 同期●' : '☁️ 同期';
+        document.querySelectorAll('.sync-btn').forEach(btn => {
+            if (btn.disabled) return;
+            btn.textContent = cloudDirty ? '☁️ 同期●' : '☁️ 同期';
+        });
     }
 
     // 同期し忘れたままページを閉じようとしたら確認を出す
@@ -993,15 +1014,15 @@
             alert("いまクラウド保存が一時停止中です。\n一度ログインし直してから、もう一度「同期」を押してください。");
             return;
         }
-        const btn = document.getElementById('syncBtn');
-        if (btn) { btn.disabled = true; btn.textContent = "⏳ 同期中…"; }
+        const btns = document.querySelectorAll('.sync-btn');
+        btns.forEach(b => { b.disabled = true; b.textContent = "⏳ 同期中…"; });
         try {
             await pushToCloud();
             showStatus("クラウドに保存しました");
         } catch (err) {
             alert("クラウド保存に失敗しました。\n通信状況を確かめて、もう一度お試しください。\n\n（詳細：" + (err && err.message ? err.message : err) + "）");
         } finally {
-            if (btn) { btn.disabled = false; }
+            btns.forEach(b => { b.disabled = false; });
             updateSyncBtnUI();
         }
     }
