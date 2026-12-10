@@ -500,6 +500,77 @@
             color: var(--primary-color);
         }
 
+        /* 記録タブの小タブ（国語・体育などを分ける） */
+        .kiroku-subtabs {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 0 15px;
+        }
+        .kiroku-subtab-list {
+            position: relative;
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            overflow-x: auto;
+            padding: 4px 2px;
+        }
+        .kiroku-subtab {
+            flex-shrink: 0;
+            padding: 6px 16px;
+            border: 1px solid var(--primary-color);
+            border-radius: 20px;
+            background: white;
+            color: var(--primary-color);
+            font-family: inherit;
+            font-weight: bold;
+            font-size: 0.9rem;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: all 0.2s ease;
+        }
+        .kiroku-subtab:hover { background: rgba(108, 92, 231, 0.1); }
+        .kiroku-subtab.active { background: var(--primary-color); color: white; box-shadow: 0 2px 6px rgba(108, 92, 231, 0.3); }
+        .kiroku-subtab-add {
+            flex-shrink: 0;
+            width: 32px;
+            height: 32px;
+            border: 1px dashed var(--primary-color);
+            border-radius: 50%;
+            background: white;
+            color: var(--primary-color);
+            font-size: 1.1rem;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .kiroku-subtab-add:hover { background: var(--primary-color); color: white; }
+        .kiroku-subtab-ctrl {
+            flex-shrink: 0;
+            display: flex;
+            gap: 4px;
+            padding-left: 8px;
+            border-left: 1px solid #dfe6e9;
+        }
+        .kiroku-subtab-ctrl button {
+            width: 30px;
+            height: 30px;
+            border: 1px solid #dfe6e9;
+            border-radius: 8px;
+            background: white;
+            cursor: pointer;
+            font-size: 0.85rem;
+            color: var(--primary-color);
+            transition: all 0.2s ease;
+        }
+        .kiroku-subtab-ctrl button:hover:not(:disabled) { background: rgba(108, 92, 231, 0.1); }
+        .kiroku-subtab-ctrl button:disabled { opacity: 0.3; cursor: not-allowed; }
+        .kiroku-subtab-ctrl .kiroku-del-btn:hover:not(:disabled) { background: #ffe5e5; border-color: #ff7675; }
+
         @media (max-width: 600px) {
             .app-container { width: 98%; padding: 10px; }
             .header h1 { font-size: 1.2rem; }
@@ -572,6 +643,7 @@
     <div id="tab-kiroku" class="tab-content">
         <div class="header">
             <h1>記録シート</h1>
+            <div id="kirokuSubTabs" class="kiroku-subtabs"></div>
             <div class="toolbar">
                 <span style="font-size: 0.85rem; color: #636e72;">※ ここは記録専用です。成績には反映されません。</span>
                 <button class="btn btn-auth sync-btn" onclick="manualSync()">☁️ 同期</button>
@@ -3073,6 +3145,165 @@
     /* ===== 記録タブ（記録専用・成績には反映しない / 赤線なし・分類なし） ===== */
     let kirokuStartColIdx = 2;
 
+    /* ===== 記録タブの小タブ（国語・体育などに分ける） =====
+       ・タブの一覧は cellDataStorage['kiroku_tabs'] に JSON 文字列で保存（同期・端末保存にそのまま乗る）。
+       ・最初のタブ（id: 'main'）は、これまでの記録データ（kiroku_学期_…）をそのまま使う。
+       ・追加したタブは kiroku_{タブID}_学期_… という保存名で、データが混ざらない。 */
+    let kirokuActiveTabId = null;
+
+    function getKirokuTabs() {
+        let tabs = null;
+        try { tabs = JSON.parse(cellDataStorage['kiroku_tabs'] || 'null'); } catch (e) { tabs = null; }
+        if (!Array.isArray(tabs) || tabs.length === 0) tabs = [{ id: 'main', name: '記録1' }];
+        return tabs;
+    }
+
+    function saveKirokuTabs(tabs) {
+        cellDataStorage['kiroku_tabs'] = JSON.stringify(tabs);
+        autoSave();
+    }
+
+    function kirokuPrefixFor(tabId, term) {
+        return tabId === 'main' ? `kiroku_${term}_` : `kiroku_${tabId}_${term}_`;
+    }
+
+    function kirokuActiveTab() {
+        const tabs = getKirokuTabs();
+        let t = tabs.find(x => x.id === kirokuActiveTabId);
+        if (!t) { t = tabs[0]; kirokuActiveTabId = t.id; }
+        return t;
+    }
+
+    function kirokuPrefix(term) {
+        return kirokuPrefixFor(kirokuActiveTab().id, term);
+    }
+
+    // そのタブに属するデータの保存名（1〜3学期すべて）
+    function kirokuTabPrefixes(tabId) {
+        return ["1学期", "2学期", "3学期"].map(t => kirokuPrefixFor(tabId, t));
+    }
+
+    function renderKirokuSubTabs() {
+        const wrap = document.getElementById('kirokuSubTabs');
+        if (!wrap) return;
+        const tabs = getKirokuTabs();
+        const active = kirokuActiveTab();
+        const activeIdx = tabs.findIndex(x => x.id === active.id);
+        wrap.innerHTML = '';
+
+        const list = document.createElement('div');
+        list.className = 'kiroku-subtab-list';
+        tabs.forEach(tab => {
+            const b = document.createElement('button');
+            b.className = 'kiroku-subtab' + (tab.id === active.id ? ' active' : '');
+            b.textContent = tab.name;
+            b.title = 'クリックで切り替え（選択中のタブをダブルクリックで名前を変更）';
+            b.addEventListener('click', () => {
+                if (kirokuActiveTabId === tab.id) return;
+                kirokuActiveTabId = tab.id;
+                kirokuStartColIdx = 2;
+                renderKirokuTable();
+            });
+            b.addEventListener('dblclick', () => kirokuRenameTab(tab.id));
+            list.appendChild(b);
+        });
+        const add = document.createElement('button');
+        add.className = 'kiroku-subtab-add';
+        add.textContent = '＋';
+        add.title = 'タブを増やす';
+        add.addEventListener('click', kirokuAddTab);
+        list.appendChild(add);
+        wrap.appendChild(list);
+
+        const ctrl = document.createElement('div');
+        ctrl.className = 'kiroku-subtab-ctrl';
+        const mk = (label, title, fn, disabled, cls) => {
+            const b = document.createElement('button');
+            b.textContent = label; b.title = title; b.disabled = !!disabled;
+            if (cls) b.className = cls;
+            b.addEventListener('click', fn);
+            ctrl.appendChild(b);
+        };
+        mk('◀', '選択中のタブを左へ移動', () => kirokuMoveTab(-1), activeIdx <= 0);
+        mk('▶', '選択中のタブを右へ移動', () => kirokuMoveTab(1), activeIdx >= tabs.length - 1);
+        mk('✏️', '選択中のタブの名前を変更', () => kirokuRenameTab(active.id), false);
+        mk('🗑', '選択中のタブを削除（中のデータも消えます）', kirokuDeleteTab, tabs.length <= 1, 'kiroku-del-btn');
+        wrap.appendChild(ctrl);
+
+        // 選択中のタブが見えるように横スクロール
+        const actBtn = list.querySelector('.kiroku-subtab.active');
+        if (actBtn) {
+            if (actBtn.offsetLeft < list.scrollLeft) list.scrollLeft = actBtn.offsetLeft;
+            else if (actBtn.offsetLeft + actBtn.offsetWidth > list.scrollLeft + list.clientWidth) list.scrollLeft = actBtn.offsetLeft + actBtn.offsetWidth - list.clientWidth;
+        }
+    }
+
+    function kirokuAddTab() {
+        const tabs = getKirokuTabs();
+        const name = prompt('新しいタブの名前を入力してください（例：国語、体育）', '');
+        if (name === null) return;
+        const nm = name.trim() || `記録${tabs.length + 1}`;
+        const id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        tabs.push({ id, name: nm });
+        saveKirokuTabs(tabs);
+        kirokuActiveTabId = id;
+        kirokuStartColIdx = 2;
+        renderKirokuTable();
+        showStatus(`「${nm}」タブを追加しました`);
+    }
+
+    function kirokuRenameTab(id) {
+        const tabs = getKirokuTabs();
+        const t = tabs.find(x => x.id === id);
+        if (!t) return;
+        const name = prompt('タブの新しい名前を入力してください', t.name);
+        if (name === null) return;
+        const nm = name.trim();
+        if (!nm) return;
+        t.name = nm;
+        saveKirokuTabs(tabs);
+        renderKirokuSubTabs();
+    }
+
+    function kirokuMoveTab(dir) {
+        const tabs = getKirokuTabs();
+        const i = tabs.findIndex(x => x.id === kirokuActiveTab().id);
+        const j = i + dir;
+        if (i < 0 || j < 0 || j >= tabs.length) return;
+        [tabs[i], tabs[j]] = [tabs[j], tabs[i]];
+        saveKirokuTabs(tabs);
+        renderKirokuSubTabs();
+    }
+
+    function kirokuDeleteTab() {
+        const tabs = getKirokuTabs();
+        if (tabs.length <= 1) { alert('タブが1つしかないので削除できません。'); return; }
+        const t = kirokuActiveTab();
+        const i = tabs.findIndex(x => x.id === t.id);
+        const pres = kirokuTabPrefixes(t.id);
+        const keys = Object.keys(cellDataStorage).filter(k => pres.some(p => k.startsWith(p)));
+        const filled = keys.filter(k => String(cellDataStorage[k]).trim() !== '').length;
+
+        if (!confirm(
+            `⚠️「${t.name}」タブを削除しますか？\n\n` +
+            `このタブに入っている記録（タイトル・配点・点数　1〜3学期すべて：${filled}件）も一緒に消えます。\n` +
+            `消したデータは元に戻せません。`
+        )) return;
+        if (filled > 0 && !confirm(
+            `【最終確認】\n本当に「${t.name}」タブと、中の記録 ${filled}件 を削除してよろしいですか？\n\n` +
+            `心配なときは「キャンセル」を押し、先に「設定」タブの「Excelでバックアップ」を取ってください。`
+        )) return;
+
+        keys.forEach(k => { delete cellDataStorage[k]; });
+        Object.keys(manualEditFlags).forEach(k => { if (pres.some(p => k.startsWith(p))) delete manualEditFlags[k]; });
+        tabs.splice(i, 1);
+        saveKirokuTabs(tabs);
+        kirokuActiveTabId = tabs[Math.max(0, i - 1)].id;
+        kirokuStartColIdx = 2;
+        renderKirokuTable();
+        showStatus(`「${t.name}」タブを削除しました`);
+    }
+
     function kirokuCurrentTerm() {
         const sel = document.getElementById('kirokuTermSelector');
         return sel ? sel.value : "1学期";
@@ -3084,7 +3315,7 @@
             const cn = inp.dataset.col;
             let sum = 0, cnt = 0;
             for (let n = 1; n <= studentCount; n++) {
-                const v = parseFloat(cellDataStorage[`kiroku_${term}_${n}-${cn}`]);
+                const v = parseFloat(cellDataStorage[`${kirokuPrefix(term)}${n}-${cn}`]);
                 if (!isNaN(v)) { sum += v; cnt++; }
             }
             inp.value = cnt > 0 ? (sum / cnt).toFixed(1) : "";
@@ -3130,6 +3361,8 @@
         const header = document.getElementById('kirokuHeaderRow');
         const body = document.getElementById('kirokuTableBody');
         if (!header || !body) return;
+        renderKirokuSubTabs();
+        const pre = kirokuPrefix(term); // 選択中の小タブのデータの保存名（頭の部分）
 
         // 表示中の列名を求める
         const colNames = [];
@@ -3158,12 +3391,12 @@
             const inp = document.createElement('input');
             inp.type = 'text'; inp.className = 'kiroku-cell';
             inp.dataset.krow = krow; inp.dataset.col = colName;
-            inp.value = cellDataStorage[`kiroku_${term}_${krow}-${colName}`] || '';
+            inp.value = cellDataStorage[`${pre}${krow}-${colName}`] || '';
             if (opts.bold) inp.style.fontWeight = 'bold';
             if (opts.color) inp.style.color = opts.color;
             if (opts.fontSize) inp.style.fontSize = opts.fontSize;
             inp.addEventListener('input', () => {
-                const key = `kiroku_${term}_${krow}-${colName}`;
+                const key = `${pre}${krow}-${colName}`;
                 const oldV = cellDataStorage[key] || ''; // 直前の値（配点の自動反映判定に使う）
                 if (inp.value === '') delete cellDataStorage[key]; else cellDataStorage[key] = inp.value;
                 if (krow === 'haiten') {
@@ -3176,7 +3409,7 @@
                     const newV = inp.value;
                     for (let n = 1; n <= studentCount; n++) {
                         if (((cellDataStorage[`${n + headerRowsCount}-B`]) || '').trim() === '') continue;
-                        const sk = `kiroku_${term}_${n}-${colName}`;
+                        const sk = `${pre}${n}-${colName}`;
                         const cur = cellDataStorage[sk] || '';
                         if (manualEditFlags[sk]) {
                             if (cur === '' || cur === oldV) delete manualEditFlags[sk]; // 旗の掃除
@@ -3192,7 +3425,7 @@
                     // 児童セルの手入力の記録。
                     // 空欄に戻したとき・配点と同じ値にしたときは旗を消して「自動追従」に戻す。
                     // （＝配点を変えれば再びそのセルにも反映されるようになる）
-                    const haitenV = cellDataStorage[`kiroku_${term}_haiten-${colName}`] || '';
+                    const haitenV = cellDataStorage[`${pre}haiten-${colName}`] || '';
                     if (inp.value === '' || inp.value === haitenV) delete manualEditFlags[key];
                     else manualEditFlags[key] = true;
                     kirokuUpdateAverages();
@@ -3564,20 +3797,24 @@
             addSheet("テスト入力", aoa);
         } catch (e) { console.error("テスト入力の書き出しでエラー", e); }
 
-        // 記録（学期ごとにブロック：タイトル＝名前を見出しに。配点は載せない）
+        // 記録（小タブごとに別シート。学期ごとにブロック：タイトル＝名前を見出しに。配点は載せない）
         try {
-            const aoa = [];
-            terms3.forEach(term => {
-                const cols = collectDashCols(`kiroku_${term}_`);
-                if (cols.length === 0) return;
-                aoa.push([`【${term}】`]);
-                aoa.push(["出席番号", "名前", ...cols.map(c => g(`kiroku_${term}_title-${c}`))]);
-                for (let i = 1; i <= studentCount; i++) {
-                    aoa.push([i, nameOf(i + headerRowsCount), ...cols.map(c => g(`kiroku_${term}_${i}-${c}`))]);
-                }
-                aoa.push([]);
+            const kTabs = getKirokuTabs();
+            kTabs.forEach(tab => {
+                const aoa = [];
+                terms3.forEach(term => {
+                    const pre = kirokuPrefixFor(tab.id, term);
+                    const cols = collectDashCols(pre);
+                    if (cols.length === 0) return;
+                    aoa.push([`【${term}】`]);
+                    aoa.push(["出席番号", "名前", ...cols.map(c => g(`${pre}title-${c}`))]);
+                    for (let i = 1; i <= studentCount; i++) {
+                        aoa.push([i, nameOf(i + headerRowsCount), ...cols.map(c => g(`${pre}${i}-${c}`))]);
+                    }
+                    aoa.push([]);
+                });
+                addSheet(kTabs.length === 1 ? "記録" : `記録：${tab.name}`, aoa);
             });
-            addSheet("記録", aoa);
         } catch (e) { console.error("記録の書き出しでエラー", e); }
 
         // 学習の記録（学期ごとに別シート・アプリの教科／観点順・自動判定値も反映）
