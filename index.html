@@ -51,14 +51,35 @@
 
         .tabs {
             display: flex;
-            gap: 10px;
+            gap: 6px;
             margin-bottom: 15px;
             border-bottom: 2px solid var(--glass-border);
             padding-bottom: 5px;
         }
 
+        /* 年度の切り替え（タブの右端） */
+        .year-select {
+            margin-left: auto;
+            align-self: center;
+            flex-shrink: 0;
+            padding: 6px 10px;
+            border-radius: 12px;
+            border: 2px solid #e17055;
+            background: white;
+            color: #e17055;
+            font-family: inherit;
+            font-weight: bold;
+            font-size: 0.95rem;
+            cursor: pointer;
+            outline: none;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+        }
+        .year-select.not-current { background: #e17055; color: white; } /* 今年度以外を開いているときは目立たせる */
+        .year-select option { background: white; color: var(--text-color); }
+
         .tab-btn {
-            padding: 10px 25px;
+            padding: 10px 16px;
+            white-space: nowrap;
             border: none;
             background: rgba(255, 255, 255, 0.4);
             border-radius: 12px 12px 0 0;
@@ -246,7 +267,7 @@
             z-index: 5;
         }
 
-        .input-cell.selected, .select-cell.selected {
+        .input-cell.selected, .select-cell.selected, .kiroku-cell.selected {
             background-color: rgba(108, 92, 231, 0.15) !important;
             box-shadow: inset 0 0 0 1px var(--primary-color);
         }
@@ -372,6 +393,15 @@
             padding: 4px 8px;
             text-align: left;
         }
+
+        /* テストを受けない教科（特別支援など）の設定表 */
+        .exempt-settings-container { overflow-x: auto; }
+        .exempt-table { width: auto; table-layout: auto; border-radius: 8px; overflow: hidden; }
+        .exempt-table th, .exempt-table td { height: 34px; padding: 0 10px; font-size: 0.9rem; position: static; }
+        .exempt-table td.exempt-name { text-align: left; min-width: 120px; }
+        .exempt-table input[type="checkbox"] { width: 20px; height: 20px; cursor: pointer; accent-color: var(--primary-color); }
+        .exempt-table tr.has-exempt td { background: #fff4e5; }
+        td.exempt-cell { background-color: #dfe3e6 !important; }
 
         /* 基準タブ・記録タブ用のスタイル */
         .criteria-a-value { color: #1b5e20; font-weight: bold; }
@@ -592,6 +622,7 @@
         <button class="tab-btn" onclick="switchTab('yoroku_activity')">要録：活動</button>
         <button class="tab-btn" onclick="switchTab('behavior')">行動の記録</button>
         <button class="tab-btn" onclick="switchTab('shoken')">所見</button>
+        <select id="fiscalYearSelector" class="year-select" title="年度を切り替え"></select>
     </div>
 
     <div id="tab-settings" class="tab-content">
@@ -622,6 +653,11 @@
                     </div>
                 </div>
                 <div id="studentSettingsList" class="student-settings-container"></div>
+            </div>
+            <div class="form-group">
+                <label>テストを受けない教科（特別支援など）</label>
+                <p style="font-size: 0.85rem; color: #555; margin: 0;">チェックを入れた教科は、「テスト入力」タブで分類を選んだときに点数が自動で入りません（空欄のままになります）。テスト入力タブでは、その子のマスが灰色になります。<br>※名前が入っている児童だけ表示しています。</p>
+                <div id="exemptSettingsList" class="exempt-settings-container"></div>
             </div>
             <div class="form-group">
                 <label>分類（教科別配点設定）</label>
@@ -852,7 +888,7 @@
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.3.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.3.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.3.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.3.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyCMjGrMBjHCllt1ufoT4PSk0gDEvJw9KNQ",
@@ -918,6 +954,243 @@
         "生活": { "知識": "100", "思考": "50" }
     };
 
+    /* ===== 年度の切り替え =====
+       ・表示中の年度のデータは、これまでどおり cellDataStorage などの変数に入っている。
+       ・表示していない年度のデータは yearStore に入れ、端末内（localStorage 'seisekiAppYears'）に保存。
+       ・クラウドは年度ごとに artifacts/{appId}/users/{uid}/years/{年度} に保存（「同期」ボタンのとき）。
+         本体（users/{uid}）には、これまでどおり表示中の年度のデータ＋fiscalYear を保存する。 */
+    function defaultFiscalYear() {
+        const d = new Date();
+        return String(d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1); // 4月はじまり
+    }
+    let fiscalYear = defaultFiscalYear();   // 表示中の年度
+    let knownYears = [fiscalYear];          // 選べる年度の一覧
+    let yearStore = {};                     // 表示していない年度のデータ { "2026": {...}, ... }
+    let dirtyYears = [];                    // まだクラウドに保存していない（表示していない）年度
+    let activeYearDirty = false;            // 表示中の年度に、同期していない変更があるか
+    let lastCloudYear = null;               // クラウド本体に入っている年度（分かっているとき）
+    let yearSwitching = false;
+
+    function defaultCriteria() { return { "1学期": {}, "2学期": {}, "3学期": {}, "要録": {} }; }
+
+    function currentBundle() {
+        return {
+            cellDataStorage, manualEditFlags, criteriaSettings, subjectSettings, startColIdx,
+            term: termSelector.value, grade: gradeSelector.value,
+            savedAt: new Date().toISOString()
+        };
+    }
+
+    function bundleFromCloud(data) {
+        const t = data.updatedAt && data.updatedAt.toDate ? data.updatedAt.toDate() : (data.updatedAt ? new Date(data.updatedAt) : new Date(0));
+        return {
+            cellDataStorage: data.cellDataStorage || {},
+            manualEditFlags: data.manualEditFlags || {},
+            criteriaSettings: data.criteriaSettings || defaultCriteria(),
+            subjectSettings: data.subjectSettings || null,
+            startColIdx: data.startColIdx || 2,
+            term: data.term || "1学期",
+            grade: data.grade || "1",
+            savedAt: t.toISOString()
+        };
+    }
+
+    // クラウドに書く形（undefined が入らないようにする）
+    function cloudFields(b) {
+        return {
+            cellDataStorage: b.cellDataStorage || {},
+            manualEditFlags: b.manualEditFlags || {},
+            criteriaSettings: b.criteriaSettings || defaultCriteria(),
+            subjectSettings: b.subjectSettings || subjectSettings,
+            startColIdx: b.startColIdx || 2,
+            term: b.term || "1学期",
+            grade: b.grade || "1"
+        };
+    }
+
+    function addKnownYear(y) {
+        y = String(y);
+        if (!/^\d{4}$/.test(y)) return;
+        if (!knownYears.includes(y)) knownYears.push(y);
+        knownYears.sort((a, b) => Number(a) - Number(b));
+    }
+
+    function saveYearStoreLocal() {
+        try {
+            localStorage.setItem('seisekiAppYears', JSON.stringify({ yearStore, dirtyYears }));
+        } catch (err) {
+            console.error("年度データの端末保存エラー", err);
+            alert("端末の保存容量が足りず、ほかの年度のデータを端末内に保存できませんでした。\n「☁️ 同期」でクラウドに保存してください。");
+        }
+    }
+
+    function loadYearStoreLocal() {
+        try {
+            const raw = localStorage.getItem('seisekiAppYears');
+            if (!raw) return;
+            const d = JSON.parse(raw);
+            yearStore = (d && d.yearStore) || {};
+            dirtyYears = (d && Array.isArray(d.dirtyYears)) ? d.dirtyYears : [];
+            Object.keys(yearStore).forEach(addKnownYear);
+        } catch (err) {
+            console.error("年度データの端末読み込みエラー", err);
+        }
+    }
+
+    function yearDocRef(y) {
+        return doc(db, 'artifacts', appId, 'users', lastUser.uid, 'years', String(y));
+    }
+
+    async function fetchYearFromCloud(y) {
+        if (!lastUser || saveDisabled) return null;
+        try {
+            const snap = await Promise.race([
+                getDoc(yearDocRef(y)),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))
+            ]);
+            if (snap && snap.exists()) return bundleFromCloud(snap.data());
+        } catch (err) {
+            console.warn("クラウドから年度データを読めませんでした", err);
+        }
+        return null;
+    }
+
+    // 年度のデータを画面用の変数に入れる
+    function applyBundle(b) {
+        cellDataStorage = b.cellDataStorage || {};
+        manualEditFlags = b.manualEditFlags || {};
+        criteriaSettings = b.criteriaSettings || defaultCriteria();
+        if (!criteriaSettings["要録"]) criteriaSettings["要録"] = {};
+        if (b.subjectSettings) subjectSettings = b.subjectSettings;
+        startColIdx = b.startColIdx || 2;
+        termSelector.value = b.term || "1学期";
+        gradeSelector.value = b.grade || "1";
+        criteriaTermSelector.value = termSelector.value;
+        recordTermSelector.value = termSelector.value;
+        if (shokenTermSelector) shokenTermSelector.value = termSelector.value;
+        kirokuActiveTabId = null;
+        kirokuStartColIdx = 2;
+    }
+
+    function renderYearSelector() {
+        const sel = document.getElementById('fiscalYearSelector');
+        if (!sel) return;
+        addKnownYear(fiscalYear);
+        sel.innerHTML = knownYears.map(y => `<option value="${y}">${y}年度</option>`).join('') +
+            '<option value="__add">＋ 年度を追加</option>';
+        sel.value = fiscalYear;
+        const notCur = fiscalYear !== defaultFiscalYear();
+        sel.classList.toggle('not-current', notCur);
+        sel.title = notCur ? `いまは ${fiscalYear}年度 を表示しています（今年度ではありません）` : '年度を切り替え';
+    }
+
+    async function onFiscalYearChange() {
+        const sel = document.getElementById('fiscalYearSelector');
+        const v = sel.value;
+        if (v !== '__add') { await switchFiscalYear(v); return; }
+        sel.value = fiscalYear;
+        const next = String(Math.max(...knownYears.map(Number)) + 1);
+        const input = prompt('追加する年度を数字で入力してください（例：' + next + '）', next);
+        if (input === null) return;
+        const y = String(input).replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, '');
+        if (!/^\d{4}$/.test(y) || Number(y) < 2000 || Number(y) > 2100) { alert('年度は 2027 のように4けたの数字で入力してください。'); return; }
+        if (knownYears.includes(y)) { await switchFiscalYear(y); return; }
+        if (!confirm(`${y}年度を新しく作って切り替えますか？\n\n・${fiscalYear}年度のデータは消えません（年度の選択でいつでも戻れます）。\n・新しい年度は、名簿・テスト・記録などが空の状態から始まります。\n・学年と教科別配点は、いまの設定を引き継ぎます（あとで変えられます）。`)) return;
+        await switchFiscalYear(y);
+    }
+
+    async function switchFiscalYear(y) {
+        y = String(y);
+        if (y === fiscalYear || yearSwitching) { renderYearSelector(); return; }
+        yearSwitching = true;
+        const sel = document.getElementById('fiscalYearSelector');
+        if (sel) sel.disabled = true;
+        try {
+            // いまの年度をしまう
+            const leaving = fiscalYear;
+            yearStore[leaving] = currentBundle();
+            if (activeYearDirty && !dirtyYears.includes(leaving)) dirtyYears.push(leaving);
+
+            // 切り替え先の年度を取り出す（端末とクラウドで新しい方。端末に未同期の変更があれば端末）
+            let b = yearStore[y] || null;
+            const wasDirty = dirtyYears.includes(y);
+            if (!wasDirty) {
+                const cb = await fetchYearFromCloud(y);
+                if (cb && (!b || new Date(cb.savedAt).getTime() > new Date(b.savedAt || 0).getTime())) b = cb;
+            }
+            let isNew = false;
+            if (!b) {
+                isNew = true;
+                b = {
+                    cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: defaultCriteria(),
+                    subjectSettings: JSON.parse(JSON.stringify(subjectSettings)),
+                    startColIdx: 2, term: "1学期", grade: gradeSelector.value
+                };
+            }
+            delete yearStore[y];
+            dirtyYears = dirtyYears.filter(x => x !== y);
+            fiscalYear = y;
+            addKnownYear(y);
+            applyBundle(b);
+            activeYearDirty = wasDirty || isNew;
+
+            // 端末内にすぐ保存（途中で閉じてもデータが行方不明にならないように）
+            saveYearStoreLocal();
+            clearTimeout(localSaveTimeout);
+            writeLocalNow();
+            cloudDirty = true;   // クラウド本体の年度も切り替える必要がある
+            updateSyncBtnUI();
+
+            renderSubjectSettings(); renderTable(); renderShokenTabs();
+            const act = document.querySelector('.tab-content.active');
+            if (act) switchTab(act.id.replace('tab-', ''));
+            showStatus(isNew ? `${y}年度を作りました` : `${y}年度に切り替えました`);
+        } finally {
+            yearSwitching = false;
+            if (sel) sel.disabled = false;
+            renderYearSelector();
+        }
+    }
+
+    // 起動時：クラウド本体のデータを採用するとき（年度が違えば、端末の年度はしまっておく）
+    function adoptCloudYear(data, prevData) {
+        const cloudYear = data.fiscalYear ? String(data.fiscalYear) : prevData.fiscalYear;
+        if (cloudYear !== prevData.fiscalYear && prevData.cellDataStorage) {
+            yearStore[prevData.fiscalYear] = {
+                cellDataStorage: prevData.cellDataStorage, manualEditFlags: prevData.manualEditFlags || {},
+                criteriaSettings: prevData.criteriaSettings, subjectSettings: prevData.subjectSettings,
+                startColIdx: prevData.startColIdx, term: prevData.term, grade: prevData.grade,
+                savedAt: prevData.savedAt || new Date(0).toISOString()
+            };
+            if (prevData.activeYearDirty && !dirtyYears.includes(prevData.fiscalYear)) dirtyYears.push(prevData.fiscalYear);
+        }
+        delete yearStore[cloudYear];
+        dirtyYears = dirtyYears.filter(x => x !== cloudYear);
+        fiscalYear = cloudYear;
+        activeYearDirty = false;
+        lastCloudYear = cloudYear;
+        (data.yearList || []).forEach(addKnownYear);
+        addKnownYear(cloudYear); addKnownYear(prevData.fiscalYear);
+        saveYearStoreLocal();
+        if (cloudYear !== prevData.fiscalYear) {
+            clearTimeout(localSaveTimeout);
+            writeLocalNow(bundleFromCloud(data).savedAt);
+        }
+    }
+
+    // 起動時：端末のデータを使うとき（クラウド本体が別の年度なら、それをしまっておく）
+    function keepLocalYear(data) {
+        const cloudYear = data.fiscalYear ? String(data.fiscalYear) : fiscalYear;
+        if (cloudYear !== fiscalYear && !dirtyYears.includes(cloudYear)) {
+            yearStore[cloudYear] = bundleFromCloud(data);
+            dirtyYears.push(cloudYear);  // 年度ごとの保存先にも確実に入れておく
+        }
+        lastCloudYear = cloudYear;
+        (data.yearList || []).forEach(addKnownYear);
+        addKnownYear(cloudYear);
+        saveYearStoreLocal();
+    }
+
     function switchTab(tabName) {
         document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
         // タブボタンの並び順に依存しないよう onclick で一致するボタンを active にする
@@ -977,10 +1250,70 @@
             item.querySelector('input').addEventListener('input', (e) => {
                 const r = e.target.dataset.row;
                 cellDataStorage[`${r}-B`] = e.target.value;
-                cellDataStorage[`${r}-A`] = i; 
+                cellDataStorage[`${r}-A`] = i;
                 autoSave();
+                renderExemptSettings();
             });
             studentSettingsList.appendChild(item);
+        }
+        renderExemptSettings();
+    }
+
+    /* ===== テストを受けない教科（特別支援など） =====
+       保存名：cellDataStorage[`exempt_{行}_{教科}`] = '1'（同期・端末保存・バックアップにそのまま乗る）
+       チェックした児童・教科は、テスト入力タブで分類を選んだときの自動入力をしない。 */
+    function isTestExempt(rowIdx, sj) {
+        return cellDataStorage[`exempt_${rowIdx}_${sj}`] === '1';
+    }
+
+    function renderExemptSettings() {
+        const wrap = document.getElementById('exemptSettingsList');
+        if (!wrap) return;
+        const grade = parseInt(gradeSelector.value);
+        const subjects = grade <= 2 ? ["国語", "算数", "生活"] : ["国語", "社会", "算数", "理科"];
+        let html = '<table class="exempt-table"><thead><tr><th>No</th><th>名前</th>' + subjects.map(sj => `<th>${sj}</th>`).join('') + '</tr></thead><tbody>';
+        let shown = 0;
+        for (let i = 1; i <= studentCount; i++) {
+            const rowIdx = i + headerRowsCount;
+            const name = (cellDataStorage[`${rowIdx}-B`] || "").trim();
+            if (name === "") continue;
+            shown++;
+            const any = subjects.some(sj => isTestExempt(rowIdx, sj));
+            html += `<tr class="${any ? 'has-exempt' : ''}"><td>${i}</td><td class="exempt-name">${name}</td>`;
+            subjects.forEach(sj => {
+                html += `<td><input type="checkbox" data-row="${rowIdx}" data-sj="${sj}" ${isTestExempt(rowIdx, sj) ? 'checked' : ''}></td>`;
+            });
+            html += '</tr>';
+        }
+        html += '</tbody></table>';
+        if (shown === 0) {
+            wrap.innerHTML = '<p style="font-size: 0.85rem; color: #999; margin: 0;">先に児童名簿に名前を入れてください。</p>';
+            return;
+        }
+        wrap.innerHTML = html;
+        wrap.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+            cb.addEventListener('change', () => {
+                const k = `exempt_${cb.dataset.row}_${cb.dataset.sj}`;
+                if (cb.checked) cellDataStorage[k] = '1'; else delete cellDataStorage[k];
+                const tr = cb.closest('tr');
+                if (tr) tr.classList.toggle('has-exempt', !!tr.querySelector('input[type="checkbox"]:checked'));
+                autoSave();
+            });
+        });
+    }
+
+    // テスト入力タブ：その列の分類の教科を受けない児童のマスを灰色にする
+    function updateExemptShading(colName) {
+        const term = termSelector.value;
+        const cat = cellDataStorage[`${term}_1-${colName}`] || "";
+        const sj = cat.includes('：') ? cat.split('：')[0] : "";
+        for (let row = headerRowsCount + 1; row <= studentCount + headerRowsCount; row++) {
+            const inp = document.querySelector(`#gradeTable .input-cell[data-row="${row}"][data-col="${colName}"]`);
+            if (!inp) continue;
+            const td = inp.closest('td');
+            const ex = sj !== "" && isTestExempt(row, sj);
+            td.classList.toggle('exempt-cell', ex);
+            td.title = ex ? `${sj}のテストを受けない設定です` : '';
         }
     }
 
@@ -998,26 +1331,30 @@
 
     let cloudDirty = false;  // 前回のクラウド同期以降に変更があるか
     let localSaveTimeout;
+    function writeLocalNow(savedAtOverride) {
+        try {
+            const data = {
+                cellDataStorage,
+                manualEditFlags,
+                criteriaSettings,
+                subjectSettings,
+                startColIdx,
+                term: termSelector.value,
+                grade: gradeSelector.value,
+                fiscalYear,
+                knownYears,
+                activeYearDirty,
+                savedAt: savedAtOverride || new Date().toISOString()
+            };
+            localStorage.setItem('seisekiAppData', JSON.stringify(data));
+        } catch (err) {
+            console.error("ローカル保存エラー", err);
+        }
+    }
     function saveToLocalStorage() {
         // 連続入力に対するデバウンス（200ms）
         clearTimeout(localSaveTimeout);
-        localSaveTimeout = setTimeout(() => {
-            try {
-                const data = {
-                    cellDataStorage,
-                    manualEditFlags,
-                    criteriaSettings,
-                    subjectSettings,
-                    startColIdx,
-                    term: termSelector.value,
-                    grade: gradeSelector.value,
-                    savedAt: new Date().toISOString()
-                };
-                localStorage.setItem('seisekiAppData', JSON.stringify(data));
-            } catch (err) {
-                console.error("ローカル保存エラー", err);
-            }
-        }, 200);
+        localSaveTimeout = setTimeout(() => writeLocalNow(), 200);
     }
 
     function loadFromLocalStorage() {
@@ -1034,6 +1371,7 @@
     function autoSave() {
         // 【手動同期方式】自動保存は端末内（localStorage）のみ。
         // クラウドへの保存は「同期」ボタン（manualSync）を押したときだけ行う。
+        activeYearDirty = true;   // 表示中の年度に変更あり
         saveToLocalStorage();
         cloudDirty = true;        // 前回の同期以降に変更があった印
         updateSyncBtnUI();
@@ -1063,9 +1401,35 @@
         if (saveDisabled) return false;
         isLocalUpdate = true;
         try {
+            const now = new Date();
+            // ① 年度ごとの保存先（表示中の年度＋未同期の年度）
+            let yearErr = null;
+            try {
+                await setDoc(yearDocRef(fiscalYear), { ...cloudFields(currentBundle()), updatedAt: now });
+                for (const y of [...dirtyYears]) {
+                    const b = yearStore[y];
+                    if (b) await setDoc(yearDocRef(y), { ...cloudFields(b), updatedAt: b.savedAt ? new Date(b.savedAt) : now });
+                    dirtyYears = dirtyYears.filter(x => x !== y);
+                }
+                saveYearStoreLocal();
+            } catch (err) {
+                yearErr = err;
+                yearErr.isYearError = true;
+            }
+            // 年度ごとの保存に失敗したときは、クラウド本体に入っている「別の年度」を上書きしない（消えないように）
+            if (yearErr && lastCloudYear !== null && lastCloudYear !== fiscalYear) throw yearErr;
+            // ② 本体（表示中の年度）
             const stateRef = doc(db, 'artifacts', appId, 'users', lastUser.uid);
-            await setDoc(stateRef, { cellDataStorage, manualEditFlags, criteriaSettings, startColIdx, term: termSelector.value, grade: gradeSelector.value, subjectSettings, updatedAt: new Date(), lastWriterId: clientId });
+            await setDoc(stateRef, { cellDataStorage, manualEditFlags, criteriaSettings, startColIdx, term: termSelector.value, grade: gradeSelector.value, subjectSettings, fiscalYear, yearList: knownYears, updatedAt: now, lastWriterId: clientId });
+            lastCloudYear = fiscalYear;
+            activeYearDirty = false;
             setTimeout(() => { isLocalUpdate = false; }, 500);
+            if (yearErr && dirtyYears.length > 0) {
+                cloudDirty = true;   // ほかの年度がまだクラウドに入っていない
+                updateSyncBtnUI();
+                throw yearErr;
+            }
+            if (yearErr) console.warn("年度ごとの保存先に書けませんでした（本体には保存済み）", yearErr);
             cloudDirty = false;   // クラウドと画面が一致した
             updateSyncBtnUI();
             return true;
@@ -1092,6 +1456,10 @@
             await pushToCloud();
             showStatus("クラウドに保存しました");
         } catch (err) {
+            if (err && err.isYearError) {
+                alert("年度ごとのクラウド保存ができませんでした。\nFirebase のセキュリティルールで、年度ごとの保存場所（users/{uid}/years）への書き込みが許可されていない可能性があります。\n\nデータは端末内には保存されています。\n\n（詳細：" + (err.message || err) + "）");
+                return;
+            }
             alert("クラウド保存に失敗しました。\n通信状況を確かめて、もう一度お試しください。\n\n（詳細：" + (err && err.message ? err.message : err) + "）");
         } finally {
             btns.forEach(b => { b.disabled = false; });
@@ -1174,7 +1542,11 @@
         // 起動時：localStorageからデータを復元（Firebase認証より先に行うことで、ネット接続前でも画面に反映される）
         const localData = loadFromLocalStorage();
         let localSavedAt = null;  // localStorageの最終保存日時（タイムスタンプ比較用）
+        loadYearStoreLocal();
         if (localData) {
+            if (localData.fiscalYear) fiscalYear = String(localData.fiscalYear);
+            if (Array.isArray(localData.knownYears)) localData.knownYears.forEach(addKnownYear);
+            activeYearDirty = !!localData.activeYearDirty;
             cellDataStorage = localData.cellDataStorage || {};
             manualEditFlags = localData.manualEditFlags || {};
             criteriaSettings = localData.criteriaSettings || criteriaSettings;
@@ -1189,6 +1561,9 @@
             if(shokenTermSelector) shokenTermSelector.value = termSelector.value;
             renderSubjectSettings(); renderTable(); renderShokenTabs();
         }
+        renderYearSelector();
+        const fySel = document.getElementById('fiscalYearSelector');
+        if (fySel) fySel.addEventListener('change', onFiscalYearChange);
 
         onAuthStateChanged(auth, async (u) => {
             if (unsubscribeSnapshot) unsubscribeSnapshot();
@@ -1217,7 +1592,10 @@
                 subjectSettings: JSON.parse(JSON.stringify(subjectSettings)),
                 startColIdx,
                 term: termSelector.value,
-                grade: gradeSelector.value
+                grade: gradeSelector.value,
+                fiscalYear,
+                activeYearDirty,
+                savedAt: localSavedAt ? localSavedAt.toISOString() : null
             };
             const hadPrevData = prevData.cellDataStorage !== null && Object.keys(prevData.cellDataStorage).length > 2;
 
@@ -1245,6 +1623,7 @@
                                 startColIdx = prevData.startColIdx;
                                 termSelector.value = prevData.term;
                                 gradeSelector.value = prevData.grade;
+                                keepLocalYear(data);
                                 autoSave();
                                 pushToCloud().catch(() => {});  // 端末の新しいデータをサーバーに反映
                             }
@@ -1257,6 +1636,7 @@
                                 termSelector.value = data.term || "1学期";
                                 gradeSelector.value = data.grade || "1";
                                 subjectSettings = data.subjectSettings || subjectSettings;
+                                adoptCloudYear(data, prevData);
                             }
                             // タイムスタンプが片方欠けている場合のみユーザーに確認
                             else {
@@ -1276,6 +1656,7 @@
                                     termSelector.value = data.term || "1学期";
                                     gradeSelector.value = data.grade || "1";
                                     subjectSettings = data.subjectSettings || subjectSettings;
+                                    adoptCloudYear(data, prevData);
                                 } else {
                                     // キャンセル → 画面のデータをそのまま使う（端末内に保存のみ。クラウドへは同期ボタンで）
                                     cellDataStorage = prevData.cellDataStorage;
@@ -1285,6 +1666,7 @@
                                     startColIdx = prevData.startColIdx;
                                     termSelector.value = prevData.term;
                                     gradeSelector.value = prevData.grade;
+                                    keepLocalYear(data);
                                     autoSave();
                                 }
                             }
@@ -1297,6 +1679,7 @@
                             startColIdx = prevData.startColIdx;
                             termSelector.value = prevData.term;
                             gradeSelector.value = prevData.grade;
+                            keepLocalYear(data);
                             autoSave();
                             pushToCloud().catch(() => {});  // 端末のデータをサーバーへ引き継ぐ
                         } else {
@@ -1308,12 +1691,13 @@
                             termSelector.value = data.term || "1学期";
                             gradeSelector.value = data.grade || "1";
                             subjectSettings = data.subjectSettings || subjectSettings;
+                            adoptCloudYear(data, prevData);
                         }
                         if (!criteriaSettings["要録"]) criteriaSettings["要録"] = {};
                         criteriaTermSelector.value = termSelector.value;
                         recordTermSelector.value = termSelector.value;
                         if(shokenTermSelector) shokenTermSelector.value = termSelector.value;
-                        renderSubjectSettings(); renderTable(); renderShokenTabs();
+                        renderSubjectSettings(); renderTable(); renderShokenTabs(); renderYearSelector();
                     } else if (!snap.exists()) {
                         if (hadPrevData) {
                             // 新規アカウント＋ローカルデータあり → 引き継ぎ
@@ -1332,7 +1716,7 @@
                             cellDataStorage["1学期_1-C"] = "算数：知識"; cellDataStorage["1学期_3-C"] = "100";
                             cellDataStorage["1学期_1-D"] = "算数：思考"; cellDataStorage["1学期_3-D"] = "50";
                         }
-                        renderSubjectSettings(); renderTable(); renderShokenTabs();
+                        renderSubjectSettings(); renderTable(); renderShokenTabs(); renderYearSelector();
                     }
                 } else {
                     // 2回目以降のスナップショット（他端末がクラウドを更新したときに届く）。
@@ -1407,6 +1791,7 @@
             tableBody.appendChild(tr);
         }
         updateNavUI() ; attachEventListeners() ; updateAverages() ;
+        for (let j = 0; j < visibleColsCount; j++) updateExemptShading(getColName(startColIdx + j));
     }
 
     function getCriteriaResult(term, rowIdx, cat) {
@@ -2744,8 +3129,9 @@
         const performCopy = (e) => {
             const activeTabEl = document.querySelector('.tab-content.active');
             const activeTab = activeTabEl?.id;
+            if (activeTab === 'tab-entry' || activeTab === 'tab-kiroku') { gridCopy(e, activeTabEl); return; }
             if (activeTab !== 'tab-record' && activeTab !== 'tab-behavior' && activeTab !== 'tab-yoroku' && activeTab !== 'tab-yoroku_activity' && activeTab !== 'tab-shoken') return;
-            
+
             const selected = activeTabEl.querySelectorAll('.select-cell.selected');
             if (selected.length === 0) return;
 
@@ -2806,8 +3192,9 @@
         const performPaste = (text) => {
             const activeTabEl = document.querySelector('.tab-content.active');
             const activeTab = activeTabEl?.id;
+            if (activeTab === 'tab-entry' || activeTab === 'tab-kiroku') { gridPaste(text, activeTabEl); return; }
             if (activeTab !== 'tab-record' && activeTab !== 'tab-behavior' && activeTab !== 'tab-yoroku' && activeTab !== 'tab-yoroku_activity' && activeTab !== 'tab-shoken') return;
-            
+
             const selected = activeTabEl.querySelectorAll('.select-cell.selected');
             if (selected.length === 0) return;
 
@@ -2891,8 +3278,23 @@
         document.addEventListener('paste', (e) => {
             const activeTabEl = document.querySelector('.tab-content.active');
             const activeTab = activeTabEl?.id;
+            if (activeTab === 'tab-entry' || activeTab === 'tab-kiroku') {
+                const text = (e.clipboardData || window.clipboardData).getData('text');
+                const sel = gridSelectedCells(activeTabEl);
+                const ae = document.activeElement;
+                const aePos = (ae && activeTabEl.contains(ae)) ? gridCellPos(ae) : null;
+                const multi = /[\t\n]/.test(String(text).replace(/\r?\n$/, ''));
+                // 1つの値を1マスに貼るときは、通常の貼り付け（カーソル位置に入る）に任せる
+                if (!multi && sel.length <= 1) return;
+                let anchor = null;
+                if (sel.length <= 1 && aePos) anchor = aePos;          // 今いるマスを左上にして貼る
+                else if (sel.length === 0) return;
+                e.preventDefault();
+                gridPaste(text, activeTabEl, anchor);
+                return;
+            }
             if (activeTab !== 'tab-record' && activeTab !== 'tab-behavior' && activeTab !== 'tab-yoroku' && activeTab !== 'tab-yoroku_activity' && activeTab !== 'tab-shoken') return;
-            
+
             const selected = activeTabEl.querySelectorAll('.select-cell.selected');
             if (selected.length === 0) return;
 
@@ -2908,7 +3310,24 @@
             const activeTabEl = document.querySelector('.tab-content.active');
             if (!activeTabEl) return;
             const activeTab = activeTabEl.id;
-            
+
+            // テスト入力・記録タブ：表のマスで右クリックしたら、コピー／貼り付けメニューを出す
+            if ((activeTab === 'tab-entry' || activeTab === 'tab-kiroku') && activeTabEl.contains(e.target) && gridCellPos(e.target)) {
+                e.preventDefault();
+                if (!e.target.classList.contains('selected')) {
+                    activeTabEl.querySelectorAll('.' + gridCellClass(activeTab) + '.selected').forEach(el => el.classList.remove('selected'));
+                    e.target.classList.add('selected');
+                    startCell = gridCellPos(e.target);
+                }
+                let x = e.clientX, y = e.clientY;
+                contextMenu.style.display = 'block';
+                if (x + contextMenu.offsetWidth > window.innerWidth) x -= contextMenu.offsetWidth;
+                if (y + contextMenu.offsetHeight > window.innerHeight) y -= contextMenu.offsetHeight;
+                contextMenu.style.left = `${x}px`;
+                contextMenu.style.top = `${y}px`;
+                return;
+            }
+
             if ((activeTab === 'tab-record' || activeTab === 'tab-behavior' || activeTab === 'tab-yoroku' || activeTab === 'tab-yoroku_activity' || activeTab === 'tab-shoken') && 
                 e.target.classList.contains('select-cell')) {
                 e.preventDefault(); // 標準のコンテキストメニューを無効化
@@ -2966,7 +3385,7 @@
 
         // カスタムメニュー：選択解除
         document.getElementById('menuDeselect').addEventListener('click', () => {
-            document.querySelectorAll('.select-cell.selected').forEach(el => el.classList.remove('selected'));
+            document.querySelectorAll('.select-cell.selected, .input-cell.selected, .kiroku-cell.selected').forEach(el => el.classList.remove('selected'));
             document.querySelectorAll('table.selecting').forEach(t => t.classList.remove('selecting'));
             contextMenu.style.display = 'none';
         });
@@ -2978,6 +3397,141 @@
        対象タブ：記録／要録：学習／要録：活動／行動の記録／所見（.select-cell を使うタブ）。
        ドラッグ中に表の上端・下端へポインタを寄せると表が自動でスクロールし、
        新しく現れた行も選択範囲に含める。端に置いたままなら止まらずスクロールし続ける。 */
+    /* ===== テスト入力・記録タブのドラッグ範囲選択／コピー／貼り付け =====
+       （学習の記録などと同じように、四角形の範囲を選んでスプレッドシートとやりとりできるようにする） */
+
+    // セルの位置を数字の {r: 行, c: 列} にする。対象外のセルなら null。
+    function gridCellPos(el) {
+        if (!el || !el.dataset || !el.classList) return null;
+        if (el.classList.contains('kiroku-cell')) {
+            const k = el.dataset.krow;
+            const r = k === 'title' ? 0 : (k === 'haiten' ? 1 : parseInt(k) + 1);
+            if (isNaN(r)) return null;
+            return { r, c: getColIndex(el.dataset.col) };
+        }
+        if (el.classList.contains('input-cell') && el.closest && el.closest('#gradeTable')) {
+            const r = parseInt(el.dataset.row);
+            if (isNaN(r)) return null;
+            if (el.dataset.col === 'LBL') return { r, c: 0, c2: 1 }; // 見出し（A・B列をまとめたマス）
+            return { r, c: getColIndex(el.dataset.col) };
+        }
+        return null;
+    }
+
+    function gridCellClass(tabId) { return tabId === 'tab-kiroku' ? 'kiroku-cell' : 'input-cell'; }
+
+    function gridSelectedCells(tabEl) {
+        return Array.from(tabEl.querySelectorAll('.' + gridCellClass(tabEl.id) + '.selected')).filter(el => gridCellPos(el));
+    }
+
+    // startCell から指定セルまでの四角形を選択
+    function extendGridSelection(cell) {
+        if (!isSelecting || !startCell || !cell) return;
+        const end = gridCellPos(cell);
+        if (!end) return;
+        const table = cell.closest('table');
+        if (!table) return;
+        const cls = cell.classList.contains('kiroku-cell') ? 'kiroku-cell' : 'input-cell';
+        const rMin = Math.min(startCell.r, end.r), rMax = Math.max(startCell.r, end.r);
+        const s2 = startCell.c2 !== undefined ? startCell.c2 : startCell.c;
+        const e2 = end.c2 !== undefined ? end.c2 : end.c;
+        const cMin = Math.min(startCell.c, end.c), cMax = Math.max(s2, e2);
+        table.querySelectorAll('.' + cls).forEach(el => {
+            const p = gridCellPos(el);
+            if (!p) return;
+            const pc2 = p.c2 !== undefined ? p.c2 : p.c;
+            const inside = p.r >= rMin && p.r <= rMax && pc2 >= cMin && p.c <= cMax;
+            el.classList.toggle('selected', inside);
+        });
+    }
+
+    function writeClipboardText(e, tsvStr, htmlStr) {
+        const fallback = () => {
+            const temp = document.createElement('textarea');
+            temp.value = tsvStr;
+            document.body.appendChild(temp);
+            temp.select();
+            document.execCommand('copy');
+            document.body.removeChild(temp);
+            showStatus("選択範囲をコピーしました");
+        };
+        if (e && e.clipboardData) {
+            e.clipboardData.setData('text/plain', tsvStr);
+            e.clipboardData.setData('text/html', htmlStr);
+            showStatus("選択範囲をコピーしました");
+        } else if (navigator.clipboard && window.ClipboardItem) {
+            const item = new ClipboardItem({
+                'text/html': new Blob([htmlStr], { type: 'text/html' }),
+                'text/plain': new Blob([tsvStr], { type: 'text/plain' })
+            });
+            navigator.clipboard.write([item]).then(() => showStatus("選択範囲をコピーしました")).catch(fallback);
+        } else fallback();
+    }
+
+    // コピー。キーボード（Ctrl+C）で1マスだけのときは、文字の一部コピーなど通常の動きに任せる。
+    function gridCopy(e, tabEl) {
+        const sel = gridSelectedCells(tabEl);
+        if (sel.length === 0) return;
+        if (e && e.type === 'copy' && sel.length === 1) {
+            const ae = document.activeElement;
+            if (ae !== sel[0]) return;
+            if (ae.selectionStart !== undefined && ae.selectionStart !== null && ae.selectionStart !== ae.selectionEnd) return;
+        }
+        if (e && e.preventDefault) e.preventDefault();
+        const rows = {};
+        sel.forEach(el => {
+            const p = gridCellPos(el);
+            if (!rows[p.r]) rows[p.r] = [];
+            rows[p.r].push({ c: p.c, val: el.value });
+        });
+        const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        let htmlStr = '<table>';
+        const tsvStr = Object.keys(rows).sort((a, b) => a - b).map(r => {
+            const cells = rows[r].sort((a, b) => a.c - b.c);
+            htmlStr += '<tr>' + cells.map(x => `<td>${esc(x.val)}</td>`).join('') + '</tr>';
+            return cells.map(x => x.val).join('\t');
+        }).join('\n');
+        htmlStr += '</table>';
+        writeClipboardText(e, tsvStr, htmlStr);
+    }
+
+    // 貼り付け。各マスに値を入れて、手入力と同じ処理（保存・平均・配点の自動反映）を走らせる。
+    // 1つの値を複数マスに貼ると、選んだマスすべてに同じ値が入る。
+    function gridPaste(text, tabEl, anchorOverride) {
+        const sel = gridSelectedCells(tabEl);
+        const body = String(text).replace(/\r?\n$/, '');
+        const rows = body.split(/\r?\n/).map(r => r.split('\t'));
+        const single = rows.length === 1 && rows[0].length === 1;
+        let count = 0;
+        const put = (el, v) => {
+            if (!el || el.readOnly || el.dataset.col === 'LBL') return false;
+            const val = v.trim();
+            if (el.tagName === 'SELECT' && !Array.from(el.options).some(o => o.value === val)) return false;
+            el.value = val;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        };
+        if (single && sel.length > 1) {
+            sel.forEach(el => { if (put(el, rows[0][0])) count++; });
+        } else {
+            let anchor = anchorOverride;
+            if (!anchor) {
+                if (sel.length === 0) return;
+                anchor = { r: Infinity, c: Infinity };
+                sel.forEach(el => { const p = gridCellPos(el); if (p.r < anchor.r) anchor.r = p.r; if (p.c < anchor.c) anchor.c = p.c; });
+            }
+            const map = new Map();
+            tabEl.querySelectorAll('.' + gridCellClass(tabEl.id)).forEach(el => {
+                const p = gridCellPos(el);
+                if (p && el.dataset.col !== 'LBL') map.set(p.r + ',' + p.c, el);
+            });
+            rows.forEach((vals, ro) => vals.forEach((v, co) => {
+                if (put(map.get((anchor.r + ro) + ',' + (anchor.c + co)), v)) count++;
+            }));
+        }
+        if (count > 0) showStatus(`${count}マスに貼り付けました`);
+    }
+
     let selPointerX = 0, selPointerY = 0, autoScrollRAF = null;
 
     function activeSelectWrapper() {
@@ -2990,7 +3544,7 @@
     function selectCellFromPoint(x, y) {
         const el = document.elementFromPoint(x, y);
         if (!el || !el.closest) return null;
-        const direct = el.closest('.select-cell');
+        const direct = el.closest('.select-cell, .kiroku-cell, #gradeTable .input-cell');
         if (direct) return direct;
         const tr = el.closest('tr');
         if (tr) return tr.querySelector('.select-cell');
@@ -3000,6 +3554,7 @@
     // startCell から指定セルまでを矩形選択する（各タブの mouseenter と同じ範囲ロジック）
     function extendSelectionToCell(cell) {
         if (!isSelecting || !startCell || !cell) return;
+        if (gridCellPos(cell)) { extendGridSelection(cell); return; } // テスト入力・記録タブ
         if (!cell.classList.contains('select-cell')) return;
         const table = cell.closest('table');
         if (!table) return;
@@ -3035,6 +3590,10 @@
             if (topEl) topInset = topEl.getBoundingClientRect().bottom - rect.top;
             const leftEl = table.querySelector('.record-sticky-left2') || table.querySelector('.record-sticky-left');
             if (leftEl) leftInset = leftEl.getBoundingClientRect().right - rect.left;
+            // テスト入力・記録タブは、列名の下の2行（分類・タイトル／タイトル・配点設定）も上に固定されている
+            if (wrapper.closest('#tab-entry, #tab-kiroku') && table.tBodies[0] && table.tBodies[0].rows[1]) {
+                topInset = table.tBodies[0].rows[1].getBoundingClientRect().bottom - rect.top;
+            }
         }
 
         const topZone = rect.top + topInset + EDGE;
@@ -3432,6 +3991,16 @@
                 }
                 autoSave();
             });
+            // ドラッグでの範囲選択（テスト入力タブと同じ四角形の選択）
+            inp.addEventListener('mousedown', (e) => {
+                if (e.button !== 0) return; // 左クリック以外は無視
+                isSelecting = true;
+                startCell = gridCellPos(inp);
+                if (!e.shiftKey) document.querySelectorAll('.kiroku-cell.selected').forEach(el => el.classList.remove('selected'));
+                inp.classList.add('selected');
+                document.getElementById('kirokuTable').classList.add('selecting');
+            });
+            inp.addEventListener('mouseenter', () => { extendGridSelection(inp); });
             inp.addEventListener('keydown', (e) => {
                 // 日本語入力（IME）の変換確定Returnでセル移動しないようにする
                 if (e.isComposing || e.keyCode === 229) return;
@@ -3593,6 +4162,7 @@
                         if (scInp) scInp.value = nV; cellDataStorage[`${term}_3-${c}`] = nV;
                         for (let row = headerRowsCount + 1; row <= studentCount + headerRowsCount; row++) {
                             const sk = `${term}_${row}-${c}`; if (manualEditFlags[sk]) continue;
+                            if (isTestExempt(row, e.target.value.split('：')[0])) continue; // テストを受けない教科の児童には入れない
                             if ((cellDataStorage[`${row}-B`] || "").trim() !== "") {
                                 const stIn = document.querySelector(`.input-cell[data-row="${row}"][data-col="${c}"]`);
                                 if (stIn) stIn.value = nV; cellDataStorage[sk] = nV;
@@ -3600,6 +4170,7 @@
                         }
                     }
                 }
+                if (r === 1 && c !== 'LBL' && c !== 'A' && c !== 'B') updateExemptShading(c);
                 updateAverages(); autoSave();
             });
             input.addEventListener('keydown', (e) => {
@@ -3620,22 +4191,15 @@
             input.addEventListener('mousedown', (e) => {
                 if (e.button !== 0) return; // 左クリック以外は無視
                 isSelecting = true; 
-                startCell = { r: parseInt(input.dataset.row), c: input.dataset.col };
+                startCell = gridCellPos(input); // 行・列を数字にして持つ（四角形の範囲選択用）
                 if (!e.shiftKey) document.querySelectorAll('.input-cell.selected').forEach(el => el.classList.remove('selected'));
-                input.classList.add('selected'); 
+                input.classList.add('selected');
                 const tableId = e.target.closest('table')?.id;
                 if (tableId) document.getElementById(tableId).classList.add('selecting');
             });
             input.addEventListener('mouseenter', () => {
-                if (isSelecting && startCell) {
-                    const end = { r: parseInt(input.dataset.row), c: input.dataset.col };
-                    document.querySelectorAll('.input-cell.selected').forEach(el => el.classList.remove('selected'));
-                    const minR = Math.min(startCell.r, end.r); const maxR = Math.max(startCell.r, end.r);
-                    for (let row = minR; row <= maxR; row++) {
-                        const t = document.querySelector(`.input-cell[data-row="${row}"][data-col="${end.c}"]`);
-                        if (t) t.classList.add('selected');
-                    }
-                }
+                // 縦1列だけでなく、ドラッグした四角形の範囲（複数列）をまとめて選択する
+                extendGridSelection(input);
             });
         });
     }
@@ -3928,21 +4492,29 @@
 
         const now = new Date();
         const p = (n) => String(n).padStart(2, '0');
-        const fname = `成績バックアップ_${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}.xlsx`;
+        const fname = `成績バックアップ_${fiscalYear}年度_${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}.xlsx`;
         XLSX.writeFile(wb, fname);
         showStatus("バックアップを保存しました");
     }
     window.backupToExcel = backupToExcel;
 
     async function resetApp() {
-        if (confirm("リセットしますか？\n（端末・クラウド両方のデータを削除します）")) {
+        if (confirm(`${fiscalYear}年度のデータをリセットしますか？\n（端末・クラウド両方の、${fiscalYear}年度のデータを削除します。ほかの年度のデータは消えません）`)) {
             cellDataStorage = {}; manualEditFlags = {}; startColIdx = 2;
             criteriaSettings = {"1学期":{}, "2学期":{}, "3学期":{}, "要録":{}};
-            try { localStorage.removeItem('seisekiAppData'); } catch (e) {}
+            clearTimeout(localSaveTimeout);
+            writeLocalNow();
             if (lastUser && !saveDisabled) {
-                const sR = doc(db, 'artifacts', appId, 'users', lastUser.uid);
-                await setDoc(sR, { cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: {}, updatedAt: new Date(), lastWriterId: clientId });
-                cloudDirty = false;
+                try { await setDoc(yearDocRef(fiscalYear), { cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: {}, updatedAt: new Date() }); } catch (e) { console.warn(e); }
+                if (lastCloudYear === null || lastCloudYear === fiscalYear) {
+                    const sR = doc(db, 'artifacts', appId, 'users', lastUser.uid);
+                    await setDoc(sR, { cellDataStorage: {}, manualEditFlags: {}, criteriaSettings: {}, fiscalYear, yearList: knownYears, updatedAt: new Date(), lastWriterId: clientId });
+                    lastCloudYear = fiscalYear;
+                    activeYearDirty = false;
+                    cloudDirty = dirtyYears.length > 0;
+                } else {
+                    cloudDirty = true;  // クラウド本体は別の年度なので、「同期」で切り替える
+                }
                 updateSyncBtnUI();
             }
             renderSubjectSettings(); renderTable(); renderShokenTabs(); showStatus("リセット完了");
